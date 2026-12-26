@@ -107,7 +107,12 @@ export async function createShopApi(
     }
   }
   expect(res.status(), `create shop: ${await res.text()}`).toBe(201);
-  return (await res.json()) as { id: string; name: string };
+  const shop = (await res.json()) as { id: string; name: string };
+  // Sprint 7 (§7.1): an owner sees a one-time modal "Welcome to RepairOS" on the dashboard of each new shop. The
+  // pre-Sprint-7 UI specs click the dashboard straight away, so mark it seen for the shop's owner; the Sprint 7 specs
+  // (70–78) that test the dialog create their shops with sprint7qa.ts helpers instead.
+  sql(`update memberships set "welcomeSeenAt" = now() where "shopId" = '${shop.id.replace(/'/g, "''")}' and "welcomeSeenAt" is null`);
+  return shop;
 }
 
 /** Subscribes `shopId` (made the active shop first) with the fake provider's checkout: checkout → pay → sync. */

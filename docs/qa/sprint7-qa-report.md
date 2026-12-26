@@ -240,3 +240,61 @@ Test-only files on this branch (no product code):
 ## Memory / environment notes for the main session
 - Local real-stack QA ports used: API 3740, web 3741; Redis db 15; databases `repairos_s7qa*` (dropped at the end).
 - `ss` isn't installed on the VM; find processes with `pgrep -af` and `/proc/<pid>/cwd`. Other sessions' API/worker processes run on the same machine; only kill your own (check the cwd).
+
+## Full real-stack run (all specs 01–78)
+
+The whole real-stack suite against `integration/sprint7` at `bbedc33`, merged into `worktree-agent-a9e4dc4f99dbee620`. Stack: built API with its import worker, the worker app, and the production web build (`NODE_ENV` unset, `NEXT_PUBLIC_DEV_OUTBOX=1`). Private databases `repairos_s7rs*`, Redis db 8, API 3770, web 3771. Settings: `SIGNUP_MODE=code`, `CSP_MODE=enforce`, `BILLING_PROVIDER=fake`, `NOTIFICATION_GRACE_SECONDS=5`, `FLAGS_FORCE_ON=import.openTickets`, plus the Sprint 6 rate-limit overrides from "How to run".
+
+Command, from a fresh reset (global setup truncates and reseeds):
+`cd e2e && REAL_BASE_URL=http://localhost:3771 REAL_API_URL=http://localhost:3770 REAL_API_LOG=<api log> npx playwright test -c playwright.real.config.ts`
+
+**Totals: 446 tests. 444 as expected (442 passed, plus 2 `test.fail` markers that pin BUG-S7RS-01), 0 unexpected, 0 flaky, 2 skipped. Run time 24.1 min.** The 2 skipped are the stuck-import phases IMS-01 and IMS-02 (`75-s7-import-stuck`). Each needs a restart of the API, so I ran them separately and both passed:
+- IMS-01: API started with `IMPORT_WORKER=0`, run with `REAL_IMPORT_WORKER_OFF=1`.
+- IMS-02: API restarted with the worker on, run with `REAL_IMPORT_PHASE2=1`.
+
+`REAL_API_LOG` was set, so the token-in-log checks ran (SEC-01, PS-01, the Sprint 5 log check).
+
+The earlier Sprint 7 `test.fail` markers (BUG-S7QA-01/02/03) are gone because those bugs were fixed in `fc33457`. Evidence: `docs/qa/sprint7/full-real-run.txt` (test list of the final run). I reverted the screenshots this run overwrote, so the committed evidence images are unchanged.
+
+### First run: 6 failures, then 8 tests that never started
+
+| Test | Cause | Kind |
+|---|---|---|
+| `01` INV-01, INV-04 | `GET /api/auth/get-session` is a 404 since Sprint 7 (SEC-03, `docs/stories/sprint7-api-notes.md` "Only these routes are reachable"). The tests read `session.user.emailVerified` from it and got `{statusCode:404}`, so `session.user` was undefined. | stale test |
+| `09` SW-01, CAP-01, `10` A11Y-dialogs, `12` A11Y-names-clock | The Sprint 7 owner welcome dialog ("Welcome to RepairOS, …", spec sprint7 §7.1, once per shop) is modal and covers the dashboard, so clicks on the header timed out. | stale test |
+| `28` NT-01 | The HELP auto-reply was sent, but the test looked for it only at the end. `/api/dev/outbox` lists the newest 50 items, and since Sprint 7 every helper sign-up adds a "Verify your email" message, so by then the reply was out of the window. | stale test (timing) |
+| `51` LOW-01 | Sprint 7 adds a last `{ belowZero: true }` group for negative products without a reorder point (sprint7-api-notes §low stock). The "last group = no supplier" assertion picked up that group instead. | stale test |
+| `55` RO-03 (+7 later serial tests that didn't run), `56` DSH-05 | `/tickets` crashes with "Something went wrong on this page" for an owner or manager when writes are disabled. | **product bug BUG-S7RS-01** |
+
+**INV-04, the known open item:** the real cause is the `get-session` 404 above. Sign-up is not the problem. The invite → Create account → Join flow works in the UI: the web sign-up page signs in after sign-up, and `/api/me` shows the active shop and role. The earlier explanation ("sign-up no longer signs you in") was wrong. I also checked D7 at the API: `auth-front.ts` sign-up with `inviteToken` doesn't set `emailVerified`. Acceptance sets it only when the link wasn't copied. INV-04 now checks `emailVerified === false` and INV-01 checks `true`, and both pass.
+
+### Stale tests fixed (test-only)
+
+- `e2e/real/01-invites.real.ts` INV-01 and INV-04 read `user.emailVerified` from `GET /api/me` instead of the removed `get-session`.
+- `e2e/real/support/stack.ts` `createShopApi`, which `newOwnerShop` uses: after creating a shop, it sets `memberships.welcomeSeenAt` for that shop through `sql()`, so the pre-Sprint-7 UI specs land on a usable dashboard. The Sprint 7 specs that test the dialog (78 SEC-UI-03, ONB) make their shops with the `sprint7qa.ts` helpers, so they still see it. Shops created through the UI (CAP-01's second shop) still show it.
+- `e2e/real/28-notifications.real.ts` NT-01: the HELP auto-reply is now awaited (`waitOutbox`) right after the HELP webhook. The test asserts the same thing, only earlier.
+- `e2e/real/51-s6qa-repair-stock-cash-reports.real.ts` LOW-01: if there is a below-zero group, it must be last. "No supplier" must be the last of the supplier groups, and product Z must be in it.
+- `e2e/real/55-s6qa-read-only.real.ts` RO-03 and RO-07, and `e2e/real/56-s6qa-dashboard-polish.real.ts` DSH-05: the read-only tooltip, offline banner and disabled-write checks now run on `/customers` ("New customer", the same `WriteButton` gating). The crashing `/tickets` path is pinned in two new tests, **RO-03b** and **DSH-05b** (`test.fail`, BUG-S7RS-01). I checked that both fail at the crash: the `Tickets` h1 is never visible. Remove the markers when the bug is fixed.
+
+Observation (no bug): NT-01's negative outbox checks (B's "ready" SMS and C's SMS are absent) also read the 50-item window, so they get weaker as the suite grows. A per-recipient outbox query (`/api/dev/outbox?to=`) would make them exact.
+
+### Product bugs
+
+**BUG-S7RS-01 (major): a disabled menu item that has an `href` crashes the whole page. In Sprint 7 this hits the owner's and manager's Tickets list whenever writes are off (read-only shop or offline).**
+- Steps:
+  1. Turn on the `import.openTickets` flag. Use a shop whose trial has ended (read-only), or go offline.
+  2. Sign in as the owner or a manager and open `/tickets`.
+  - Variant: any role with `tickets.create` in a read-only shop opens a customer → **Devices** tab (`/customers/<id>?tab=devices`) when the customer has a device.
+- Expected: the page loads read-only. "New ticket" and "Import open repairs" are disabled with the read-only tooltip (F20: reads must keep working; screens §8).
+- Actual: "Something went wrong on this page". The console shows `TypeError: Cannot destructure property 'auth' of 'e' as it is undefined` from `next/link`'s `formatUrl`. Front desk, who has no `data.import` and therefore no More menu, gets the page normally. In one read-only shop, `/tickets` crashed for the owner and the manager and loaded for front desk. Offline it crashed for the owner (DSH-05b). I verified the Devices-tab variant with the owner only.
+- Cause: `gateWriteItem` (`apps/web/src/lib/billing.ts:277`) marks the item `isDisabled` but keeps its `href`. Astryx `Item` then renders `href: isDisabled ? undefined : href` through the `LinkProvider` component, `NextLink` (`apps/web/src/app/providers.tsx:66`), and `next/link` throws on `href={undefined}`.
+  - Sprint 7 added the first instance on a main page: `apps/web/src/components/tickets/TicketListPage.tsx:275` (More ticket actions → Import open repairs).
+  - The Devices-tab instance, `apps/web/src/components/customers/CustomerDetailPage.tsx:631` (New ticket for this device), is the same code on `main`, so it already existed in Sprint 6. No test covered it.
+- Fix ideas: drop `href` (and `onClick`) in `gateWriteItem` when it disables an item, or make the `LinkProvider` adapter render a plain element when `href` is undefined. The adapter fix also covers future cases.
+- Tests: `55` RO-03b and `56` DSH-05b (`test.fail`).
+
+No other product bugs were found. Blocker: none. Minor: none new.
+
+### Environment notes
+- Built the web app with `NODE_ENV` unset, as the setup notes say (`.env` has `NODE_ENV=development`). I didn't re-test the failure mode.
+- `/api/dev/outbox` is capped at 50 items. A full run writes over 1,200 outbox files, so a test must read an email soon after it is sent.

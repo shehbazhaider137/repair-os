@@ -86,6 +86,9 @@ test('NT-01 automatic updates: grace delay send to the preferred channel, quick 
   // HELP → auto-reply.
   const help = { ...stop, MessageSid: `SM${randomBytes(16).toString('hex')}`, From: A.e164, Body: 'HELP' };
   expect((await postTwilio(acc.webhookKey, 'inbound', help, twilioSignature(acc.authToken, url, help))).status).toBe(200);
+  // HELP auto-reply went out by SMS. Checked now: /api/dev/outbox lists the newest 50 items only, and since Sprint 7
+  // every helper sign-up adds a "Verify your email" message, so by the end of this test the reply is out of the window.
+  await waitOutbox((m) => m.channel === 'sms' && m.to === A.e164 && /Reply STOP to opt out/.test(m.text) && /repair updates/i.test(m.text), 30_000, 'HELP auto-reply');
 
   // Quiet-hours shop: quiet hours cover now.
   const q = await freshShop('US', 'NT1q');
@@ -131,9 +134,6 @@ test('NT-01 automatic updates: grace delay send to the preferred channel, quick 
   const cMsg = await waitMessage(s.owner.ctx, C.t.id, (m) => m.templateName === 'Ready for pickup' && m.status !== 'PLANNED', 60_000, 'C ready message');
   expect(cMsg.channel, JSON.stringify(cMsg)).toBe('EMAIL');
   expect((await outbox()).some((m) => m.channel === 'sms' && m.to === C.e164 && /ready/i.test(m.text))).toBe(false);
-
-  // HELP auto-reply went out by SMS.
-  expect((await outbox()).some((m) => m.channel === 'sms' && m.to === A.e164 && /Reply STOP to opt out/.test(m.text) && /repair updates/i.test(m.text))).toBe(true);
 
   // Quiet hours → SCHEDULED for the end of quiet hours.
   const qMsg = await waitMessage(q.owner.ctx, Q.t.id, (m) => m.templateName === 'Ready for pickup' && m.status !== 'PLANNED', 60_000, 'Q scheduled');
