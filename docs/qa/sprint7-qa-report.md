@@ -298,3 +298,19 @@ No other product bugs were found. Blocker: none. Minor: none new.
 ### Environment notes
 - Built the web app with `NODE_ENV` unset, as the setup notes say (`.env` has `NODE_ENV=development`). I didn't re-test the failure mode.
 - `/api/dev/outbox` is capped at 50 items. A full run writes over 1,200 outbox files, so a test must read an email soon after it is sent.
+
+## BUG-S7RS-01 retest
+
+**Result: fixed.** Retested at `f126940` (`integration/sprint7`) on the real stack: built API with its import worker, the worker app, and the production web build (`NODE_ENV` unset, `NEXT_PUBLIC_DEV_OUTBOX=1`). Private databases `repairos_s7fx*`, Redis db 9, API 3780, web 3781. Same settings as the full run: `SIGNUP_MODE=code`, `CSP_MODE=enforce`, `BILLING_PROVIDER=fake`, `NOTIFICATION_GRACE_SECONDS=5`, `FLAGS_FORCE_ON=import.openTickets`, plus the rate-limit overrides.
+
+| Check | Result | Evidence |
+|---|---|---|
+| `55-s6qa-read-only`, all 10 tests (RO-01…RO-08, incl. **RO-03b**, which no longer has a `test.fail` marker), from a fresh reset | ✅ 10/10 | `docs/qa/sprint7/bug-s7rs-01-retest.txt` |
+| `56-s6qa-dashboard-polish`, all 8 tests (DSH-01…DSH-06, incl. **DSH-05b**, which no longer has a `test.fail` marker) | ✅ 8/8 | same file |
+| Hand check, read-only US shop, owner and manager, `/tickets`: page loads. "New ticket" is `aria-disabled` with the role's read-only tooltip, and clicking it stays on `/tickets`. More ticket actions → "Import open repairs" is `aria-disabled`, shows the read-only text as its description, renders with no `href`, and clicking it stays on `/tickets` | ✅ | `bug-s7rs-01-owner-import-disabled.png` |
+| Hand check, same shop, customer → Devices tab: "New ticket for this device" is disabled with the tooltip text and clicking it goes nowhere. "Ticket history" (an enabled link) is still offered | ✅ | `bug-s7rs-01-manager-devices-tab.png` |
+| No console errors or page errors in any hand-check page (owner, manager) | ✅ | retest txt (`errors []`) |
+| Control in a full (writable) shop: "Import open repairs" goes to `/tickets/import`, and "New ticket for this device" goes to `/tickets/new?customerId=…&deviceId=…` (the `AppLink` adapter still routes through `next/link` when there is an href) | ✅ | retest txt (HC-00) |
+| Mocked web e2e (`chromium` project, full suite, enforced CSP) | ✅ 344/344 passed | retest txt |
+
+I wrote the hand check as a temporary Playwright spec and did not commit it. No new bugs. Screenshots that specs 55 and 56 overwrote under `docs/qa/sprint6/` were reverted.
