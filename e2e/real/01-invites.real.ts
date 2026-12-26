@@ -100,9 +100,9 @@ test.describe('Invites (story §2 S2/S3, §3 A1/A2, §8 E1, D7, D10)', () => {
     const me = await (await p2.request.get('/api/me')).json();
     expect(me.activeShop.id).toBe(owner.shop.id);
     expect(me.role).toBe('TECHNICIAN');
-    // D7: link was never copied, so accepting verifies the email.
-    const session = await (await p2.request.get('/api/auth/get-session')).json();
-    expect(session.user.emailVerified).toBe(true);
+    // D7: link was never copied, so accepting verifies the email. Read from /api/me: since Sprint 7 (SEC-03)
+    // `/api/auth/get-session` is a 404 by design (it returned the session token).
+    expect(me.user.emailVerified).toBe(true);
     // Technician sees no Settings.
     await expect(
       p2.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings' }),
@@ -246,8 +246,9 @@ test.describe('Invites (story §2 S2/S3, §3 A1/A2, §8 E1, D7, D10)', () => {
     await p2.getByRole('button', { name: 'Create account' }).click();
     await p2.getByRole('button', { name: `Join ${owner.shop.name}` }).click();
     await expect(p2).toHaveURL(/\/$/);
-    const session = await (await p2.request.get('/api/auth/get-session')).json();
-    expect(session.user.emailVerified).toBe(false);
+    // Sprint 7 (SEC-03): `/api/auth/get-session` is a 404 by design; /api/me carries `user.emailVerified`.
+    const me = await (await p2.request.get('/api/me')).json();
+    expect(me.user.emailVerified).toBe(false);
     await ctx2.close();
   });
 

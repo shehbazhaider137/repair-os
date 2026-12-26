@@ -154,7 +154,13 @@ test('LOW-01 low stock: at or below reorder point, on order from open POs, sugge
   await orderPo(o, po.id);
   const r = await reportOk(o, 'low-stock');
   const groups = r.groups as Json[];
-  expect(groups[groups.length - 1]!.supplierId, 'no supplier last').toBeNull();
+  // Sprint 7 (api notes §low stock): negative products without a reorder point form a last `{ belowZero: true }`
+  // group, after the "no supplier" group. Other tests in this shop leave such a product, so look past it.
+  const supplierGroups = groups.filter((g) => g.belowZero !== true);
+  const bz = groups.findIndex((g) => g.belowZero === true);
+  if (bz !== -1) expect(bz, 'below zero is the last group').toBe(groups.length - 1);
+  const noSupplier = supplierGroups[supplierGroups.length - 1]!;
+  expect(noSupplier.supplierId, 'no supplier last among supplier groups').toBeNull();
   const acmeG = groups.find((g) => g.supplierId === acme.id)!;
   const rx = (acmeG.rows as Json[]).find((q) => q.productId === x.id);
   const ry = (acmeG.rows as Json[]).find((q) => q.productId === y.id);
@@ -163,7 +169,7 @@ test('LOW-01 low stock: at or below reorder point, on order from open POs, sugge
   // reorder point − (on hand + on order) + 1 = 4 − 3 + 1 = 2.
   expect(ry).toMatchObject({ onHand: 2, onOrder: 1, suggestedOrder: 2 });
   expect((acmeG.rows as Json[]).find((q) => q.productId === fine.id)).toBeUndefined();
-  expect((groups[groups.length - 1]!.rows as Json[]).map((q) => q.productId)).toContain(z.id);
+  expect((noSupplier.rows as Json[]).map((q) => q.productId)).toContain(z.id);
   // Dashboard Low stock tile = report count.
   const dash = await ok(o, 'GET', '/api/dashboard');
   expect(dash.business.lowStock).toBe(r.totals.products);
