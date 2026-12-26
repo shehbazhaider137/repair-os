@@ -171,7 +171,6 @@ test('DSH-05 load error shows "We couldn\'t load this page", Try again and the r
 });
 
 test('DSH-05b BUG-S7RS-01: going offline on the owner\'s Tickets list keeps the page and disables New ticket', async ({ page, context }) => {
-  test.fail(true, 'BUG-S7RS-01: offline disables the "Import open repairs" menu item (href) → next/link with href undefined → page crash');
   await signInContext(page, gb.s.owner.email);
   await page.goto('/tickets');
   await expect(page.getByRole('heading', { level: 1, name: 'Tickets' })).toBeVisible();

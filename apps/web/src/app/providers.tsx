@@ -4,7 +4,7 @@ import { LinkProvider } from '@astryxdesign/core/Link';
 import { Theme } from '@astryxdesign/core/theme';
 import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import NextLink from 'next/link';
-import { useState, type ReactNode } from 'react';
+import { forwardRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { defaultThemeSlug, themes } from '../../astryx-themes';
 import { ServiceBusyNotice } from '@/components/ServiceBusyNotice';
 import { getRequestShopId, isApiRequestError } from '@/lib/api';
@@ -59,11 +59,24 @@ function makeQueryClient() {
   return client;
 }
 
+/**
+ * Astryx renders disabled menu items and links through the provided component with `href` removed; next/link
+ * throws without one (BUG-S7RS-01), so an href-less link becomes a plain anchor with no destination.
+ */
+const AppLink = forwardRef<HTMLAnchorElement, Omit<ComponentProps<typeof NextLink>, 'href'> & { href?: ComponentProps<typeof NextLink>['href'] }>(
+  function AppLink({ href, prefetch, replace, scroll, shallow, locale, passHref, legacyBehavior, onNavigate, ...rest }, ref) {
+    if (href === undefined || href === null || href === '') return <a ref={ref} {...rest} />;
+    return (
+      <NextLink ref={ref} href={href} prefetch={prefetch} replace={replace} scroll={scroll} shallow={shallow} locale={locale} passHref={passHref} legacyBehavior={legacyBehavior} onNavigate={onNavigate} {...rest} />
+    );
+  },
+);
+
 export function Providers({ children }: { children: ReactNode }) {
   const [queryClient] = useState(makeQueryClient);
   return (
     <Theme theme={themes[defaultThemeSlug]}>
-      <LinkProvider component={NextLink}>
+      <LinkProvider component={AppLink}>
         <QueryClientProvider client={queryClient}>
           <ServiceBusyNotice />
           {children}

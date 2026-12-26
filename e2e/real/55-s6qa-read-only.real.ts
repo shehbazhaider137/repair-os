@@ -135,8 +135,7 @@ test('RO-03 UI owner: banner "Your trial has ended. Subscribe to keep working.",
   await expect(page.getByRole('button', { name: /Export CSV/ }).first()).not.toHaveAttribute('aria-disabled', 'true');
 });
 
-test('RO-03b BUG-S7RS-01: in a read-only shop the owner\'s Tickets list and a customer\'s Devices tab load (disabled menu items with an href crash the page)', async ({ page }) => {
-  test.fail(true, 'BUG-S7RS-01: a disabled MoreMenu item with an href renders next/link with href undefined → "Something went wrong on this page"');
+test('RO-03b (BUG-S7RS-01, fixed): in a read-only shop the owner\'s Tickets list and a customer\'s Devices tab load', async ({ page }) => {
   await signInContext(page, s.owner.email);
   await page.goto('/tickets');
   await expect(page.getByRole('heading', { level: 1, name: 'Tickets' })).toBeVisible();
