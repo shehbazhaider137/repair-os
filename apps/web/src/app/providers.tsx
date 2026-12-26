@@ -4,20 +4,27 @@ import { LinkProvider } from '@astryxdesign/core/Link';
 import { Theme } from '@astryxdesign/core/theme';
 import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import NextLink from 'next/link';
-import { useState, type ReactNode } from 'react';
+import { forwardRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { defaultThemeSlug, themes } from '../../astryx-themes';
+import { ServiceBusyNotice } from '@/components/ServiceBusyNotice';
 import { getRequestShopId, isApiRequestError } from '@/lib/api';
 import { meQueryKey } from '@/lib/me';
 import { watchActiveShop } from '@/lib/shop-cache';
+import { noteServiceBusy } from '@/lib/service-busy';
 import { noteShopChanged } from '@/lib/shop-changed';
 
 function makeQueryClient() {
   // A 403 may mean the user's role or membership changed, and ACTIVE_SHOP_CHANGED that another tab
   // switched shop: re-read /api/me so the UI catches up (the shop-keyed frame then remounts).
   const onError = (error: unknown) => {
+    // PERF-02: a 503 SERVICE_UNAVAILABLE shows the server's message as one calm notice (never an auto-retry of a write).
+    if (noteServiceBusy(error)) return;
     if (
       isApiRequestError(error) &&
       (error.status === 403 ||
+        // Sprint 7 (AS2.4): a 401 mid-session (revoked elsewhere, expired): re-read /me, and the session gate sends
+        // the user to "You were signed out." (the /me 401 itself resolves to null, so this can't loop).
+        error.status === 401 ||
         error.body.code === 'ACTIVE_SHOP_CHANGED' ||
         // Sprint 6 §8.3: the shop became read-only between requests; me.billing turns the banner and every
         // WriteButton on at once.
@@ -37,11 +44,14 @@ function makeQueryClient() {
     defaultOptions: {
       queries: {
         refetchOnWindowFocus: false,
-        // Never retry auth/permission/validation failures; retry transient ones once.
+        // Never retry auth/permission/validation failures; retry transient ones (reads only) once.
         retry: (failureCount, error) =>
           !(isApiRequestError(error) && error.status >= 400 && error.status < 500) &&
           failureCount < 1,
       },
+      // Writes are never retried for the user (PERF-02: a 503 "may not have finished"; money writes replay only
+      // when the user presses again, with the same Idempotency-Key).
+      mutations: { retry: false },
     },
   });
   // Drop other shops' cached data whenever /me's active shop changes (review M3).
@@ -49,12 +59,28 @@ function makeQueryClient() {
   return client;
 }
 
+/**
+ * Astryx renders disabled menu items and links through the provided component with `href` removed; next/link
+ * throws without one (BUG-S7RS-01), so an href-less link becomes a plain anchor with no destination.
+ */
+const AppLink = forwardRef<HTMLAnchorElement, Omit<ComponentProps<typeof NextLink>, 'href'> & { href?: ComponentProps<typeof NextLink>['href'] }>(
+  function AppLink({ href, prefetch, replace, scroll, shallow, locale, passHref, legacyBehavior, onNavigate, ...rest }, ref) {
+    if (href === undefined || href === null || href === '') return <a ref={ref} {...rest} />;
+    return (
+      <NextLink ref={ref} href={href} prefetch={prefetch} replace={replace} scroll={scroll} shallow={shallow} locale={locale} passHref={passHref} legacyBehavior={legacyBehavior} onNavigate={onNavigate} {...rest} />
+    );
+  },
+);
+
 export function Providers({ children }: { children: ReactNode }) {
   const [queryClient] = useState(makeQueryClient);
   return (
     <Theme theme={themes[defaultThemeSlug]}>
-      <LinkProvider component={NextLink}>
-        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <LinkProvider component={AppLink}>
+        <QueryClientProvider client={queryClient}>
+          <ServiceBusyNotice />
+          {children}
+        </QueryClientProvider>
       </LinkProvider>
     </Theme>
   );

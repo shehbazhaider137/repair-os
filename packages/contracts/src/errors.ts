@@ -13,6 +13,14 @@ export const ApiErrorCode = z.enum([
   'CONFLICT',
   'RATE_LIMITED',
   'INTERNAL',
+  /**
+   * PERF-02: the server is overloaded (no database connection or transaction slot in time). The step that failed did
+   * not run, but a handler that had already committed an earlier transaction (e.g. import resume/undo, then the
+   * follow-up read) may have done part of the work, so the message says it "may not have finished" (review N4). The
+   * response carries `Retry-After` (seconds, `SERVICE_UNAVAILABLE_RETRY_AFTER_SECONDS`); writes with an
+   * Idempotency-Key replay as usual, others should be re-read before they are retried.
+   */
+  'SERVICE_UNAVAILABLE',
   // shops (§7)
   'SHOP_LIMIT_REACHED',
   // staff (§2)
@@ -173,8 +181,31 @@ export const ApiErrorCode = z.enum([
   'INVALID_DATE_RANGE',
   'REPORT_NOT_FOUND',
   'REPORT_TIMEOUT',
+  // Sprint 7: account security, beta operations (story §1, §6; screen spec §14)
+  'PASSWORD_TOO_WEAK',
+  'PASSWORD_INCORRECT',
+  'EMAIL_NOT_VERIFIED',
+  'SESSION_NOT_FRESH',
+  'PILOT_CODE_INVALID',
+  'SUBSCRIPTION_NOT_NEEDED',
+  'ITEM_NOT_SKIPPABLE',
+  // Sprint 7
+  'CUSTOMER_EXPORT_TOO_LARGE',
+  // Sprint 7 §3.6 imports
+  'IMPORT_TOO_LARGE',
+  'IMPORT_IN_PROGRESS',
+  'IMPORT_UNDO_BLOCKED',
+  'IMPORT_UNDO_EXPIRED',
+  'IMPORT_RESUME_NOT_ALLOWED',
+  // Sprint 7 code review (S5, N6, N7)
+  'IMPORT_NOT_STUCK',
+  'IMPORT_ERRORS_PURGED',
+  'PAID_BEFORE_NOT_ALLOWED',
 ]);
 export type ApiErrorCode = z.infer<typeof ApiErrorCode>;
+
+/** PERF-02: `Retry-After` (seconds) of a 503 SERVICE_UNAVAILABLE. */
+export const SERVICE_UNAVAILABLE_RETRY_AFTER_SECONDS = 2;
 
 /** HTTP status per code. */
 export const API_ERROR_STATUS: Record<ApiErrorCode, number> = {
@@ -185,6 +216,7 @@ export const API_ERROR_STATUS: Record<ApiErrorCode, number> = {
   CONFLICT: 409,
   RATE_LIMITED: 429,
   INTERNAL: 500,
+  SERVICE_UNAVAILABLE: 503,
   SHOP_LIMIT_REACHED: 403,
   SEAT_LIMIT_REACHED: 403,
   ALREADY_MEMBER: 409,
@@ -326,6 +358,22 @@ export const API_ERROR_STATUS: Record<ApiErrorCode, number> = {
   INVALID_DATE_RANGE: 400,
   REPORT_NOT_FOUND: 404,
   REPORT_TIMEOUT: 503,
+  PASSWORD_TOO_WEAK: 400,
+  PASSWORD_INCORRECT: 400,
+  EMAIL_NOT_VERIFIED: 403,
+  SESSION_NOT_FRESH: 403,
+  PILOT_CODE_INVALID: 400,
+  SUBSCRIPTION_NOT_NEEDED: 409,
+  ITEM_NOT_SKIPPABLE: 400,
+  CUSTOMER_EXPORT_TOO_LARGE: 413,
+  IMPORT_TOO_LARGE: 413,
+  IMPORT_IN_PROGRESS: 409,
+  IMPORT_UNDO_BLOCKED: 409,
+  IMPORT_UNDO_EXPIRED: 409,
+  IMPORT_RESUME_NOT_ALLOWED: 409,
+  IMPORT_NOT_STUCK: 409,
+  IMPORT_ERRORS_PURGED: 410,
+  PAID_BEFORE_NOT_ALLOWED: 409,
 };
 
 /** Default user-facing messages (the API may substitute {placeholders} with real values). */
@@ -337,6 +385,7 @@ export const API_ERROR_STATUS: Record<ApiErrorCode, number> = {
 export const BALANCE_DUE_COVERED_MESSAGE = '{ticket} is fully covered by deposits. Check out to issue the invoice.';
 
 export const API_ERROR_MESSAGES: Partial<Record<ApiErrorCode, string>> = {
+  SERVICE_UNAVAILABLE: 'RepairOS is busy right now, so this may not have finished. Check, then try again in a few seconds.',
   FORBIDDEN: 'Your role does not allow this action',
   SHOP_LIMIT_REACHED: 'You can own up to 10 shops. Contact support if you need more.',
   SEAT_LIMIT_REACHED:
@@ -481,6 +530,23 @@ export const API_ERROR_MESSAGES: Partial<Record<ApiErrorCode, string>> = {
   INVALID_DATE_RANGE: "The end date is before the start date.",
   REPORT_NOT_FOUND: "This report doesn't exist.",
   REPORT_TIMEOUT: "This report took too long. Pick a shorter period.",
+  /** details `{ reason: 'TOO_SHORT' | 'COMMON' }`; TOO_SHORT uses "Use at least 10 characters." */
+  PASSWORD_TOO_WEAK: 'Choose a less common password.',
+  PASSWORD_INCORRECT: "That password isn't right.",
+  EMAIL_NOT_VERIFIED: 'Verify your email first.',
+  SESSION_NOT_FRESH: 'Confirm your password to continue.',
+  PILOT_CODE_INVALID: "This code isn't valid. Check the link or contact us.",
+  SUBSCRIPTION_NOT_NEEDED: "This shop is complimentary, so there's nothing to pay yet.",
+  ITEM_NOT_SKIPPABLE: "This step can't be skipped.",
+  CUSTOMER_EXPORT_TOO_LARGE: "This customer's export is larger than {limitMb} MB. Contact support to get it.",
+  IMPORT_TOO_LARGE: 'This file has {rowCount} rows. Split it into files of up to {maxRows}.',
+  IMPORT_IN_PROGRESS: 'An import is running. You can start another one when it finishes.',
+  IMPORT_UNDO_BLOCKED: "This import can't be undone: some of what it created has been used since.",
+  IMPORT_UNDO_EXPIRED: 'Undo was available until {until}.',
+  IMPORT_RESUME_NOT_ALLOWED: "This import can't be resumed. Import the file again: rows already imported are skipped.",
+  IMPORT_NOT_STUCK: "This import is still moving. If it hasn't changed for {minutes} minutes, you can retry or cancel it.",
+  IMPORT_ERRORS_PURGED: 'Error details are deleted {days} days after an import finishes, so they are no longer available.',
+  PAID_BEFORE_NOT_ALLOWED: '“Paid before RepairOS” can only be used for a repair imported with a deposit, up to that deposit.',
 };
 
 /** Message for 409 TRANSITION_NOT_ALLOWED when trying to collect an open/waiting ticket (§5.4). */
@@ -504,6 +570,8 @@ export const ApiError = z.object({
    * Sprint 6: `SHOP_READ_ONLY { reason }` (`ShopReadOnlyDetails`), `SEAT_LIMIT_REACHED { limit, canAddSeats, isTrial }`
    * (`SeatLimitReachedDetails`), `SHOP_LIMIT_REACHED { reason, blockingShop }` (`ShopLimitReachedDetails`),
    * `SEATS_IN_USE { used, newLimit, mustRemove }`, `EXPORT_TOO_LARGE { limit }`.
+   * Sprint 7 review: `IMPORT_NOT_STUCK { batchId, stuckAfterMinutes }`, `PAID_BEFORE_NOT_ALLOWED { maxMinor }` (what is
+   * still left of the tickets' imported deposits; 0 = none).
    */
   details: z.record(z.unknown()).optional(),
   /**

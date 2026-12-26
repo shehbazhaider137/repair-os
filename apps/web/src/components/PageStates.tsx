@@ -8,25 +8,35 @@ import { Heading, Text } from '@astryxdesign/core/Text';
 import { VStack } from '@astryxdesign/core/VStack';
 import { HStack } from '@astryxdesign/core/HStack';
 import { IconButton } from '@astryxdesign/core/IconButton';
-import { useToast } from '@astryxdesign/core/Toast';
+import { useToast } from '@/lib/toast';
 import { DocumentDuplicateIcon, LockClosedIcon } from '@heroicons/react/24/outline';
 import { useEffect, useState, type ComponentType, type ReactNode, type SVGProps } from 'react';
+import { useRouter } from 'next/navigation';
 import { isApiRequestError } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
+import { noteErrorRequestId, openSupport } from '@/lib/support';
+import { PageHelpButton } from '@/components/help/HelpUi';
 
 /** h1 + one-line intro + optional actions on the right. */
 export function PageIntro({
   title,
   description,
   actions,
+  helpButton = true,
 }: {
   title: string;
   description?: ReactNode;
   actions?: ReactNode;
+  /** Off for pages that place the "?" in their own header. */
+  helpButton?: boolean;
 }) {
   return (
     <VStack gap={1}>
-      <Heading level={1}>{title}</Heading>
+      <HStack gap={2} vAlign="center" hAlign="between">
+        <Heading level={1}>{title}</Heading>
+        {/* Spec sprint7 §5.1: the "?" when a published article maps to this route (after the h1 in tab order). */}
+        {helpButton ? <PageHelpButton /> : null}
+      </HStack>
       {description ? <Text color="secondary">{description}</Text> : null}
       {actions}
     </VStack>
@@ -95,7 +105,12 @@ export function PageEmpty({
   description?: string;
   icon?: ComponentType<SVGProps<SVGSVGElement>>;
   /** First use: the primary action (only when permitted and writable); no results: Clear filters / search. */
-  action?: { label: string; onClick?: () => void; href?: string; variant?: 'primary' | 'secondary' | 'ghost' } | null;
+  action?: {
+    label: string;
+    onClick?: () => void;
+    href?: string;
+    variant?: 'primary' | 'secondary' | 'ghost';
+  } | null;
   headingLevel?: 1 | 2 | 3;
 }) {
   const button = action ? (
@@ -110,7 +125,9 @@ export function PageEmpty({
     <EmptyState
       headingLevel={headingLevel}
       isCompact={kind === 'no-results'}
-      icon={icon && kind === 'first-use' ? <Icon icon={icon} size="lg" color="secondary" /> : undefined}
+      icon={
+        icon && kind === 'first-use' ? <Icon icon={icon} size="lg" color="secondary" /> : undefined
+      }
       title={title}
       description={description}
       actions={button}
@@ -171,6 +188,8 @@ export function PageLoadError({
 }) {
   const status = isApiRequestError(error) ? error.status : null;
   const id = requestIdOf(error);
+  // Spec sprint7 §6 (U27): the request id travels with Contact support ("Last error").
+  useEffect(() => noteErrorRequestId(id), [id]);
   const t = title ?? (status === 429 ? 'Too many requests' : "We couldn't load this page");
   const d =
     description ??
@@ -190,11 +209,26 @@ export function PageLoadError({
           <HStack gap={2} hAlign="center" wrap="wrap">
             <Button label="Try again" variant="primary" onClick={onRetry} />
             {extraActions}
+            <ContactSupportButton />
           </HStack>
         }
       />
       {id ? <RequestId id={id} /> : null}
     </VStack>
+  );
+}
+
+/** U27: "Contact support" beside Try again (topic Something's broken; the dialog includes the last request id). */
+function ContactSupportButton() {
+  const router = useRouter();
+  return (
+    <Button
+      label="Contact support"
+      variant="ghost"
+      onClick={() => {
+        if (!openSupport({ topic: 'BROKEN' })) router.push('/?support=1&topic=BROKEN');
+      }}
+    />
   );
 }
 

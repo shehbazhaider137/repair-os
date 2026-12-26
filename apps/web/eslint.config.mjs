@@ -9,6 +9,7 @@ export default tseslint.config(
     ignores: [
       '.next/**',
       '.next-e2e/**',
+      '.next-loadtest/**',
       '.next-real/**',
       'node_modules/**',
       'next-env.d.ts',
@@ -35,6 +36,13 @@ export default tseslint.config(
       'no-restricted-imports': [
         'error',
         {
+          paths: [
+            {
+              name: '@astryxdesign/core/Toast',
+              importNames: ['useToast'],
+              message: "Use useToast from '@/lib/toast' (it shows 503 busy toasts as one non-destructive notice).",
+            },
+          ],
           patterns: [
             {
               group: [

@@ -208,6 +208,11 @@ export const OtherPaymentMethod = z.object({
   active: z.boolean(),
   /** G27: payments recorded with it. A used method can only be switched off, never removed. */
   usedCount: z.number().int().min(0),
+  /**
+   * Sprint 7 (IM4.8): set on system methods. `PAID_BEFORE_REPAIROS` = "Paid before RepairOS", created by the first
+   * ticket import with deposits: can be switched off, not renamed or removed. Absent on shop-made methods.
+   */
+  systemKey: z.literal('PAID_BEFORE_REPAIROS').optional(),
 });
 export type OtherPaymentMethod = z.infer<typeof OtherPaymentMethod>;
 
@@ -696,6 +701,8 @@ export const SalePreviewTicket = z.object({
   approvedQuoteRevision: z.number().int().nullable(),
   deposits: z.array(DepositSummary),
   depositNetMinor: z.number().int(),
+  /** Sprint 7 (contract ask 14, U37): a deposit paid in the previous system, offered as "Paid before RepairOS". */
+  importedDeposit: z.object({ amountMinor: z.number().int().min(0), currency: z.string().length(3) }).nullable().optional(),
 });
 export type SalePreviewTicket = z.infer<typeof SalePreviewTicket>;
 

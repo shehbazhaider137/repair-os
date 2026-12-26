@@ -1,0 +1,44 @@
+BUG-S7RS-01 retest at f126940 (integration/sprint7), real stack: API 3780, web 3781, DB repairos_s7fx, Redis db 9
+
+== Specs 55 + 56 (fresh reset) ==
+
+Running 18 tests using 1 worker
+
+  ✓   1 real/55-s6qa-read-only.real.ts:54:1 › RO-01 API: writes answer 402 SHOP_READ_ONLY {reason TRIAL_ENDED} for every role; POS checkout and invites refused; nothing was written (197ms)
+  ✓   2 real/55-s6qa-read-only.real.ts:73:1 › RO-02 API: the must-keep-working list (reads, report CSV, GDPR export + erase, clock out, close register, deactivate staff, billing, public status page, quote decision) (887ms)
+  ✓   3 real/55-s6qa-read-only.real.ts:116:1 › RO-03 UI owner: banner "Your trial has ended. Subscribe to keep working.", write buttons disabled with the owner tooltip; Close register and Export stay enabled (2.9s)
+  ✓   4 real/55-s6qa-read-only.real.ts:138:1 › RO-03b (BUG-S7RS-01, fixed): in a read-only shop the owner's Tickets list and a customer's Devices tab load (1.4s)
+  ✓   5 real/55-s6qa-read-only.real.ts:148:1 › RO-04 UI front desk: tooltip "Read-only: ask the owner to subscribe"; POS cannot take payment; register close stays enabled (second session) (1.1s)
+  ✓   6 real/55-s6qa-read-only.real.ts:161:1 › RO-04b D14: the N shortcut in read-only shows the one read-only toast and opens no form (1.1s)
+  ✓   7 real/55-s6qa-read-only.real.ts:171:1 › RO-05 UI: header "Clock in" is a write and should be disabled with the read-only tooltip (F20 allows clock-out only) (890ms)
+  ✓   8 real/55-s6qa-read-only.real.ts:180:1 › RO-06 UI: every write entry point is gated in read-only (settings Save on General, Business hours, Receipts & printing, Inventory; customer Edit) (3.1s)
+  ✓   9 real/55-s6qa-read-only.real.ts:198:1 › RO-07 payment-failed read-only (GB): owner tooltip says update the card; canceled (PK) says subscribe; resubscribe / pay unlocks (5.5s)
+  ✓  10 real/55-s6qa-read-only.real.ts:232:1 › RO-08 resubscribe unlocks the US shop: writes work again for every role, POS sells (216ms)
+  ✓  11 real/56-s6qa-dashboard-polish.real.ts:22:1 › DSH-01 owner and manager: Business tiles equal the API block and the linked reports (Money owed, Completed this week, Turnaround, Cash variance); FD and tech see no Business row (2.9s)
+  ✓  12 real/56-s6qa-dashboard-polish.real.ts:60:1 › DSH-01b "Sales today" / "This week" tiles show a figure the linked Sales summary shows on its cards (story: net sales) (1.0s)
+  ✓  13 real/56-s6qa-dashboard-polish.real.ts:70:1 › DSH-02 Waiting for pickup over 3 days: ready 4 days ago listed oldest first with Check out; ready 2 days ago not listed; empty copy otherwise (2.8s)
+  ✓  14 real/56-s6qa-dashboard-polish.real.ts:97:1 › DSH-03 Getting started (owner only): progress, hide → toast "Getting started hidden" + Undo restores; manager never sees it (3.8s)
+  ✓  15 real/56-s6qa-dashboard-polish.real.ts:122:1 › DSH-04 empty states (ES1, hasAny): fresh shop shows first-use copy even when searching; once data exists a search with no match shows no-results with Clear filters (5.8s)
+  ✓  16 real/56-s6qa-dashboard-polish.real.ts:147:1 › DSH-05 load error shows "We couldn't load this page", Try again and the request id; 404 page; offline banner disables writes (2.9s)
+  ✓  17 real/56-s6qa-dashboard-polish.real.ts:173:1 › DSH-05b BUG-S7RS-01: going offline on the owner's Tickets list keeps the page and disables New ticket (1.0s)
+  ✓  18 real/56-s6qa-dashboard-polish.real.ts:189:1 › DSH-06 dashboard axe at 1024 and 1440 (owner with Business row, waiting list and Getting started) (4.7s)
+
+  18 passed (57.1s)
+
+== Hand check (temporary spec, not committed) ==
+
+Running 3 tests using 1 worker
+
+HC-00 errors []
+  ✓  1 real/99-tmp-handcheck.real.ts:26:1 › HC-00 full shop (control): Import open repairs and Ticket history navigate (2.7s)
+HC-01 owner item <div tabindex="-1" data-astryx-pressable="" data-size="md" aria-disabled="true" data-density="balanced" data-align="center" data-disabled="disabled" role="menuitem"><span><span>Import open repairs</span><span id="_r_5g_">Read-only: subscribe in Settings → Billing to make changes</span></span></div>
+HC-01 owner errors []
+  ✓  2 real/99-tmp-handcheck.real.ts:45:3 › HC-01 read-only owner: /tickets New ticket + Import open repairs disabled with tooltip, click goes nowhere, no console errors (4.3s)
+HC-01 manager item <div tabindex="-1" data-astryx-pressable="" data-size="md" aria-disabled="true" data-density="balanced" data-align="center" data-disabled="disabled" role="menuitem"><span><span>Import open repairs</span><span id="_r_57_">Read-only: ask the owner to subscribe</span></span></div>
+HC-01 manager errors []
+  ✓  3 real/99-tmp-handcheck.real.ts:45:3 › HC-01 read-only manager: /tickets New ticket + Import open repairs disabled with tooltip, click goes nowhere, no console errors (4.2s)
+
+  3 passed (16.1s)
+
+== Mocked web e2e (chromium project, full suite) ==
+  344 passed (4.3m)

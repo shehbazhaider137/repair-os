@@ -24,6 +24,11 @@ export class RateLimitStore implements OnModuleDestroy {
     this.prefix = config.rateLimitPrefix;
   }
 
+  /** Sprint 7 (health, cron heartbeat): the shared connection, for short operational reads/writes only. */
+  get client(): Redis {
+    return this.redis;
+  }
+
   /** Counts one hit; returns whether it is within `max` per `windowSeconds` and the seconds until the window resets. */
   async hit(name: string, subject: string, max: number, windowSeconds: number): Promise<{ allowed: boolean; retryAfter: number; count: number }> {
     const key = `${this.prefix}:${name}:${subject}`;
@@ -53,6 +58,37 @@ export class RateLimitStore implements OnModuleDestroy {
       );
     } catch (err) {
       this.logger.warn(`ALERT rate-limit-fail-open name=${name} refund (${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
+
+  /**
+   * BUG-S7QA-03: a per-subject high-water mark. Atomically stores `value` (with `ttlSeconds`) when it is greater than
+   * the stored one and returns true; returns false when the stored value is the same or greater (already used).
+   * Redis down → true (fails open like `hit`, with the same alertable warn line).
+   */
+  async advance(name: string, subject: string, value: number, ttlSeconds: number): Promise<boolean> {
+    const key = `${this.prefix}:${name}:${subject}`;
+    try {
+      const res = await this.redis.eval(
+        "local cur = tonumber(redis.call('GET', KEYS[1]) or '-1') if tonumber(ARGV[1]) <= cur then return 0 end redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]) return 1",
+        1,
+        key,
+        String(value),
+        String(Math.max(1, Math.ceil(ttlSeconds))),
+      );
+      return Number(res) === 1;
+    } catch (err) {
+      this.logger.warn(`ALERT rate-limit-fail-open name=${name} advance (${err instanceof Error ? err.message : String(err)}); allowing the request`);
+      return true;
+    }
+  }
+
+  /** Hits counted so far in the current window of `subject` under `name` (0 when none or Redis is down). */
+  async peek(name: string, subject: string): Promise<number> {
+    try {
+      return Number((await this.redis.get(`${this.prefix}:${name}:${subject}`)) ?? 0);
+    } catch {
+      return 0;
     }
   }
 

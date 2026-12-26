@@ -21,7 +21,7 @@ import { Selector } from '@astryxdesign/core/Selector';
 import { Step, Stepper } from '@astryxdesign/core/Stepper';
 import { Table, pixel, proportional, type TableColumn } from '@astryxdesign/core/Table';
 import { Heading, Text } from '@astryxdesign/core/Text';
-import { useToast } from '@astryxdesign/core/Toast';
+import { useToast } from '@/lib/toast';
 import { VStack } from '@astryxdesign/core/VStack';
 import { CheckCircleIcon } from '@heroicons/react/24/outline';
 import {
@@ -46,6 +46,7 @@ import { useInvalidateInventory } from '@/lib/inventory-queries';
 import { apiPath } from '@/lib/sprint3-queries';
 import { plural } from '@/lib/stock-display';
 import { DialogFooter } from './fields';
+import { countLabel } from '@/lib/plural';
 
 export const PRODUCT_FIELD_LABELS: Record<ProductCsvColumn, string> = {
   sku: 'SKU',
@@ -297,7 +298,7 @@ export function ProductImportWizard({ onClose }: { onClose: () => void }) {
         ) : null}
         {step === 1 ? (
           <VStack gap={4}>
-            <Text>{`We matched ${matched} of ${match.length} columns. Check them, then continue.`}</Text>
+            <Text>{`We matched ${matched} of ${countLabel(match.length, 'column')}. Check them, then continue.`}</Text>
             <Table aria-label="Column matching" data={match} idKey={(m) => String(m.index)} columns={matchColumns} density="compact" />
             {missing.map((c) => (
               <Banner key={c} status="error" title={`Match a column to ${PRODUCT_FIELD_LABELS[c]} to continue`} />
@@ -371,7 +372,7 @@ export function ProductImportWizard({ onClose }: { onClose: () => void }) {
             <DialogFooter>
               {result.errors > 0 && result.errorCsvUrl ? (
                 <Button
-                  label={`Download ${result.errors} rows with errors`}
+                  label={`Download ${countLabel(result.errors, 'row')} with errors`}
                   onClick={() => void downloadFile(result.errorCsvUrl!, 'products-errors.csv').catch((e) => showToast({ body: errorMessage(e), type: 'error' }))}
                 />
               ) : null}

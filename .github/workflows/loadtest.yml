@@ -1,0 +1,44 @@
+name: Load test (manual)
+# Story §2.4: Baseline only, on demand. GitHub runners (4 vCPU) are too small for Peak; see loadtest/README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'k6 duration (e.g. 3m)'
+        default: 3m
+      rate:
+        description: 'requests per second'
+        default: '20'
+      shops:
+        description: 'shops to seed'
+        default: '30'
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm loadtest:build
+      - run: pnpm loadtest:up
+      - name: Wait for the API
+        run: for i in $(seq 1 60); do curl -fsS localhost:54080/api/health && break; sleep 2; done
+      - run: pnpm loadtest:seed --shops ${{ inputs.shops }} --large 3
+      - name: Baseline
+        run: DURATION=${{ inputs.duration }} RATE=${{ inputs.rate }} pnpm loadtest:run baseline
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: k6-summary
+          path: loadtest/results/
+      - if: always()
+        run: pnpm loadtest:down

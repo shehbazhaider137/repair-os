@@ -275,5 +275,8 @@ export function billingBadge(b: Pick<MeBilling, 'mode' | 'status' | 'trialDaysLe
  * offline), with the reason as its description, like `WriteButton`'s tooltip.
  */
 export function gateWriteItem<T extends object>(w: CanWrite, item: T): T & { isDisabled?: boolean; description?: string } {
-  return w.canWrite ? item : { ...item, isDisabled: true, description: w.tooltip };
+  if (w.canWrite) return item;
+  // A disabled item goes nowhere: drop its link too (BUG-S7RS-01).
+  const { href: _href, ...rest } = item as T & { href?: unknown };
+  return { ...(rest as T), isDisabled: true, description: w.tooltip };
 }

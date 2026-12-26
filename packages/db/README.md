@@ -6,7 +6,7 @@ Prisma schema, migrations, seed and the tenant-scoped client for RepairOS.
 
 | From the repo root | What it does |
 |---|---|
-| `pnpm db:migrate` | `prisma migrate deploy` + `prisma generate` + set the `repairos_app` password from `APP_DATABASE_URL` |
+| `pnpm db:migrate` | `prisma migrate deploy` + `prisma generate` + `app_secure_schema()` (SEC-11 owners and FORCE RLS) + set the `repairos_app` password from `APP_DATABASE_URL` |
 | `pnpm db:seed` | Idempotent dev seed (see below) |
 | `pnpm db:seed:perf` | Perf dataset (50k customers, 100k tickets) in the dev/scratch DB; NOT part of `db:seed` (see `PERF.md`) |
 | `pnpm --filter @repairos/db seed:perf:s6` | Sprint 6 perf rows on top of `db:seed:perf` (invoices, sessions, parts, stock); `perf:explain:s6` prints the plans (see `PERF-S6.md`) |
@@ -46,12 +46,46 @@ VAT / Rs 24,999), parts with costs and linked default parts, quote and print set
 its first open tickets (amounts from the contracts tax engine, as the API stores them). The US shop also has one quote
 (Q1, copied link) awaiting approval. Re-running replaces the price list, parts and lines of these shops.
 
-## Two database roles
+## Database roles
 
 | Env var | Role | Used by | RLS |
 |---|---|---|---|
-| `DATABASE_URL` | `repairos` (table owner) | migrations, seed | bypassed (table owner) |
-| `APP_DATABASE_URL` | `repairos_app` | API (and later the worker) | **enforced** |
+| `DATABASE_URL` | migrating login (`repairos` locally, `neondb_owner` on Neon) | migrations, seed | bypassed only if the login itself is superuser/`BYPASSRLS`; otherwise enforced (it reaches the tables as a member of `repairos_owner`) |
+| `APP_DATABASE_URL` | `repairos_app` | API, worker, support CLIs | **enforced** |
+| none (`NOLOGIN`) | `repairos_owner` | owns every table in `public` except `_prisma_migrations` | **enforced** (FORCE, no `BYPASSRLS`) |
+| none (`NOLOGIN`) | `repairos_definer` | owns every `SECURITY DEFINER` function in `public` | bypassed (`BYPASSRLS`): the functions filter by shop themselves |
+
+**SEC-11 (review S6).** Every tenant table and `shops` has `FORCE ROW LEVEL SECURITY`, and its owner is
+`repairos_owner` (`NOLOGIN NOSUPERUSER NOBYPASSRLS`), so the table owner sees no tenant row without `app.shop_id`
+(and only that shop's rows with it). The SECURITY DEFINER functions (cross-shop jobs, token lookups, search, erase)
+need every shop, so they belong to `repairos_definer` (`NOLOGIN BYPASSRLS`); the allow-list with reasons is in
+`apps/api/test/schema.test.ts`, which also proves that `repairos_owner`, and a non-bypass login that is a member of it,
+read zero rows of every tenant table. Migration `20270104090000_sec11_force_rls_roles` creates both roles if missing,
+grants the migrating login membership (`INHERIT` on `repairos_owner`, `SET` only on `repairos_definer`; role
+attributes such as `BYPASSRLS` are never inherited), and creates `app_secure_schema()`. `scripts/sync-app-role.ts`
+calls `app_secure_schema()` after every `prisma migrate deploy`, so tables and DEFINER functions added by later
+migrations get the same owners and FORCE. A new tenant table still needs its own `ENABLE ROW LEVEL SECURITY` and
+policy in its migration.
+
+A **superuser or `BYPASSRLS` login always bypasses RLS**, FORCE or not (local Docker's `repairos`). That is why the
+API, the worker and the support CLIs use `repairos_app`, and why the owner URL is for migrations and the seed only.
+
+**Hosted Postgres (Neon and similar).** Creating a `BYPASSRLS` role needs a superuser or, on PostgreSQL 16+, a
+`CREATEROLE` role that has `BYPASSRLS` itself. Check the migrating login first:
+`SELECT rolsuper, rolbypassrls, rolcreaterole FROM pg_roles WHERE rolname = current_user;`
+- `rolbypassrls` or `rolsuper` true: nothing to do, the migration creates the roles.
+- otherwise: create `repairos_definer` once from a role that has `BYPASSRLS` (on Neon, the SQL editor as a
+  `neon_superuser` member that has it, or ask Neon support):
+  `CREATE ROLE repairos_definer NOLOGIN NOSUPERUSER BYPASSRLS; GRANT repairos_definer TO <migrating login>;`
+  Without it the migration stops with `SEC-11: role … cannot create repairos_definer with BYPASSRLS` (error 42501)
+  instead of leaving FORCE off. Re-run `pnpm db:migrate` afterwards.
+- A migrating login without `BYPASSRLS` is subject to RLS on the tenant tables. The dev/staging seed then needs a
+  bypass login (or `SET ROLE repairos_definer` in its session); migrations that backfill tenant rows must
+  `SET LOCAL ROLE repairos_definer` around the backfill.
+- **Backups** (`scripts/ops/backup.sh`, `BACKUP_DATABASE_URL`) need a login with `BYPASSRLS` (or superuser): FORCE
+  now binds every other login, and `pg_dump` stops with "query would be affected by row-level security policy"
+  rather than write a partial dump. A restore with `--no-owner` is followed by `pnpm db:migrate`, whose
+  `app_secure_schema()` step puts the owners back.
 
 The migration `*_rls_app_role` creates `repairos_app` (`LOGIN NOSUPERUSER NOBYPASSRLS`, no password),
 grants it `SELECT/INSERT/UPDATE/DELETE` on all tables (plus default privileges for tables created by later
@@ -127,6 +161,7 @@ Prisma cannot express these, so they live only in the migrations. Keep them if a
 | `customer_phones_one_primary_key` / `customer_phones_one_whatsapp_key` | one primary and at most one WhatsApp phone per customer |
 | `ticket_statuses_name_key` | status names unique per shop, case-insensitively |
 | `tickets_ready_first_ready_idx`, `products_active_name_idx` | Sprint 6 polish: Ready tickets oldest first, product list by name (see `PERF-S6.md`) |
+| `ticket_events_printed_idx` | PERF-01: "has this shop ever printed?" (dashboard Getting started) without scanning the shop's timeline (enum `=` cannot be an index condition under RLS) |
 | `customers_active_name_idx`, `customers_active_last_visit_idx`, `devices_imei_idx`, `devices_serial_idx`, `devices_*_trgm_idx`, `tickets_warranty_idx` | partial query indexes (see `PERF.md`) |
 
 `customers."searchText"` is a `GENERATED ALWAYS` column (Prisma: `@ignore`). `prisma migrate diff` reports it as
@@ -172,9 +207,33 @@ wrapped in its own batch transaction on its own connection). Use `db.tx` for tra
 - Nested writes (`shop.create({ data: { locations: { create: [...] } } })`) and `include`d relations are
   not rewritten by the extension; RLS still enforces them. Prefer flat, explicit writes.
 - `$queryRaw` / `$executeRaw` bypass the extension; inside `db.tx` RLS still applies.
-- A batch-wrapped single operation costs one extra round trip (`set_config`). Use `db.tx` for hot paths
-  with several queries.
+- A batch-wrapped single operation (a `db.client` call outside `db.tx`) is `BEGIN` / `set_config` / query / `COMMIT`:
+  four round trips and a pool checkout of its own (PERF-01 below). Request paths use `db.tx`.
 - Referential-integrity checks bypass RLS by design in Postgres (FKs to `shops` always validate).
+
+## PERF-01: one transaction per request (Sprint 7 load test)
+
+Under load (50 req/s, a small pool behind PgBouncer in transaction mode) every `db.client` call outside `db.tx` queued
+for a connection of its own, which gave P2024/P2028 "Unable to start a transaction in the given time" errors and
+sessions left idle in transaction. The fix keeps the tenant mechanism exactly as it is and changes how often it is
+paid for:
+
+- **`$allOperations` outside `tx()` stays a batch transaction** `[set_config, query]`. It is the only safe form: the
+  settings must be `SET LOCAL` (a session-level `SET` would stay on a pooled connection, and PgBouncer in transaction
+  mode hands the server connection to another client after each transaction), and `set_config(..., true)` only lasts
+  until the end of the transaction, so it cannot be sent in autocommit before the query. Prisma has no way to put the
+  two in one statement. So the out-of-`tx` path cannot get cheaper, and the hot paths simply do not use it.
+- **Hot paths run in one scoped `tx()`** (reads included); the queries inside are issued together (`Promise.all`) so
+  the connection is not left waiting on the event loop between them. Do not run two transactions of one request in
+  parallel (that doubles the connections a request holds) and never open a second transaction while one is open.
+- `tenantDb(..., { onStandalone })` reports every scoped call that ran outside `tx()`; the API counts them
+  (`PrismaService.standaloneOps`) and `apps/api/test/perf-round-trips.test.ts` requires zero on the hot paths, with
+  budgets for statements, round trips and transactions per route.
+- **`sessionWithMemberships(base, token)`** (`src/session-auth.ts`): the auth guard's session, user and memberships in
+  one batch transaction. The first statement reads the session and user and sets `app.user_id` to the session's own
+  user (`SET LOCAL`); the second reads `memberships` under RLS with that user (as `userTx`). No session row → no
+  `set_config` → the second statement sees nothing.
+- Index `ticket_events_printed_idx` (partial, `type = 'printed'`): the dashboard checklist's "ever printed?" check.
 
 ## Sprint 3 B: messaging/public
 
@@ -245,7 +304,7 @@ locked in **one statement, sorted by id** (`ORDER BY "id" COLLATE "C"`).
 | 3 | `customers` | `FOR UPDATE` | ticket writes (the ticket's customer, plus the new one on a customer change), erase, customer edit/archive/consents, device create/edit |
 | 4 | `tickets` | `FOR NO KEY UPDATE` for writes, `FOR SHARE` for reads that must not race a write | ticket writes; erase (its tickets and every ticket whose text it redacts); status re-categorisation (every ticket in the status); passcode reveal and the warranty original/root (`FOR SHARE`) |
 | 5 | `devices` | `FOR UPDATE` | check-in on an existing device, ticket device change (old + new), passcode delete on close, device edit/archive, erase (the customer's devices), reveal (view counter) |
-| 6 | `shop_ticket_settings` row | `UPDATE` / `FOR UPDATE` | ticket number (`nextTicketNumber`, last in check-in), Settings → Tickets |
+| 6 | `shop_ticket_settings` row | `UPDATE` / `FOR UPDATE` | ticket number (check-in: `assignTicketNumber`, the LAST statement of the transaction, after products / stock levels; imports: `nextNumber + n`, last of a chunk), Settings → Tickets |
 | 7 | `public_ticket_links` (Sprint 3 B) | `FOR UPDATE` sorted by id (erase); insert through the partial unique index (`ON CONFLICT DO NOTHING`) | Copy link / first message (`ensureStatusLink`), Reset link, erase |
 | 8 | `messages` (Sprint 3 B) | `FOR UPDATE` (one row, or sorted by id on erase) | scheduler advance, send claim/result, status webhooks, retry/mark-sent/dismiss/link, erase |
 | 9 | `ticket_notification_states` (Sprint 3 B) | `INSERT … ON CONFLICT DO UPDATE` | mute, "New reply", "Message failed" flags |
@@ -263,7 +322,7 @@ Per path (all through `tenantDb(...).tx`):
 
 | Path | Locks |
 |---|---|
-| Check-in | key → INITIAL status → customer → warranty original + root (`FOR SHARE`) → device → number |
+| Check-in | key → INITIAL status → customer → warranty original + root (`FOR SHARE`) → device → (lines) products / stock levels → number (last statement, PERF-07) |
 | Ticket edit (incl. customer/device change) | both customers → ticket → old + new device |
 | Status change / collect / cancel | target + current status (`FOR SHARE`) → customer → ticket → device (passcode on close) |
 | Reopen | target status → customer → ticket (a reopen racing an erase waits for it, then reopens: allowed for an erased customer) |
@@ -273,6 +332,17 @@ Per path (all through `tenantDb(...).tx`):
 | `app_erase_customer` | customer → tickets it may rewrite (sorted) → the customer's devices (sorted) |
 | Status update | shop (`NO KEY UPDATE`) → status (`FOR UPDATE`) → its tickets (sorted, category change only) → FK cascade |
 | `app_sweep_unused_passcodes` | devices only, `SKIP LOCKED` (never waits); its timeline insert takes `KEY SHARE` on a ticket, which no ticket lock above blocks |
+
+**Ticket number last (PERF-07, migration `20270106090000_perf07_ticket_number_last`).** Check-in inserts the ticket
+with a provisional negative number (`provisionalTicketNumber`, random, unique among in-flight check-ins; a collision
+reruns the transaction), writes everything else, reads its response, and only then takes the real number with
+`assignTicketNumber`: ONE statement that increments `shop_ticket_settings.nextNumber` and writes it to the ticket. The
+counter row is therefore locked only for that statement and the COMMIT (it used to be held while the issues,
+checklist, lines, stock, photos and the response were written and read). A failure anywhere before rolls nothing of
+the counter, so numbers stay gapless. `tickets_number_check` allows negative numbers only so the provisional insert
+works; the deferred constraint trigger `tickets_number_assigned` refuses to COMMIT any ticket whose number is still
+below 1. Nothing in the transaction may use the ticket's number before it is assigned (the response is patched with
+`withAssignedNumber`). The counter is a leaf lock: no path takes another lock after it.
 
 How a path knows what to lock: it reads the ticket without a lock, takes the locks top-down, then reads it again; if
 the customer or the statuses it needs changed in between, it throws `TxRetryError` and the transaction is rerun.
@@ -356,7 +426,7 @@ part or PO line takes through its FK. Sorted ids in one statement make overlappi
 | Ticket part add / qty change / remove | ticket → ticket items → products → levels (helper) |
 | Ticket cancel with "return parts" | statuses → customer → ticket → device (passcode on close) → products → levels |
 | Ticket reopen (parts taken out again) | statuses → customer → ticket → products → levels |
-| Check-in with part lines | … → device → ticket number → ticket insert/lines → products → levels (one helper call for all lines) |
+| Check-in with part lines | … → device → ticket insert (provisional number)/lines → products → levels (one helper call for all lines) → ticket number (last statement, PERF-07) |
 | Adjust / manual receive | key → products → levels |
 | PO receipt | key → PO → PO lines → receipt insert → products → levels (helper) |
 | PO create | (supplier `FOR SHARE`) → settings (number, last) |
@@ -527,6 +597,76 @@ from its `createdAt`), `grantSmsCredits`, `lockSmsCredits`, `consumeSmsCredits`,
 `purgeBillingWebhookEvents`, `backfillFirstReady`; `reportTx(db, fn, { statementTimeoutMs })` runs a report in one
 REPEATABLE READ, READ ONLY transaction with a local `statement_timeout` (10 s; CSV exports 30 s) and turns a
 timeout (57014) into `ReportTimeoutError` (API: 503 REPORT_TIMEOUT).
+
+### Sprint 7: imports (tables, lock order, grants)
+
+Tenant tables (RLS `*_tenant`, isolation tests in `apps/api/test/imports.test.ts`):
+
+- **`import_batches`**: one customer or ticket import (`kind` CUSTOMERS | TICKETS; `status` QUEUED → RUNNING →
+  COMPLETED | COMPLETED_WITH_ERRORS | FAILED, UNDOING → UNDONE; CHECKs), counts, `mapping` (column → field, no file
+  content), `existingMode` SKIP | FILL_EMPTY, `ticketNumberFrom/To`, `version`. Unique `(shopId, previewId)` and
+  `(shopId, idempotencyKey)` (a repeated commit returns the same batch). **`import_batches_one_active_key`**: partial
+  unique on `(shopId)` WHERE status IN (QUEUED, RUNNING, UNDOING): one running import or undo per shop (409
+  IMPORT_IN_PROGRESS). The app role has no DELETE (history).
+- **`import_batch_rows`**: one row per file row, `rowKey` = `r<line>` unique per batch, `outcome`, `entityIds`,
+  value-free `messages`; `payload` (what to write) only until the row is applied (`CHECK appliedAt IS NULL OR payload
+  IS NULL`). Composite FK `(shopId, batchId)` ON DELETE CASCADE. Purged 7 days after the batch finished by
+  `app_purge_import_batch_rows(days)` (SECURITY DEFINER, pinned search_path; worker `import-row-purge` and the API
+  daily cron).
+- Columns: `importBatchId` on customers, devices, tickets, ticket_items, ticket_notes (composite FKs to the batch,
+  partial indexes); `customers.externalId` (unique per shop, case-insensitive, when set); `tickets.externalRef`
+  (unique per shop, case-insensitive, + trigram index), `tickets.originalCheckedInAt`, `tickets.importedDepositMinor`
+  (a note, never money); `TicketEventType.imported` (not in the outbox trigger's list, so imports never notify).
+
+Lock order (extends the Sprint 2 order):
+
+| Step | What | How | Where |
+|---|---|---|---|
+| pre | `import_batches` row | `FOR UPDATE`, in its OWN short transaction (start, progress/completion, resume, undo request), never inside a chunk | runner, service |
+| chunk | per-batch advisory lock | `pg_try_advisory_xact_lock(hashtextextended('import-batch:<id>'))`, first statement; busy → the job re-queues | `ImportRunner.chunk` |
+| 2 | `ticket_statuses` | `FOR SHARE` (mapped statuses) | ticket chunks |
+| 3 | `customers` | `FOR UPDATE`, sorted: every existing customer the chunk matches (new ones are inserted) | both kinds |
+| 5 | `devices` | `FOR UPDATE`, sorted: existing devices reused by ticket rows | ticket chunks |
+| 6 | `shop_ticket_settings` | ONE `UPDATE … SET nextNumber = nextNumber + n RETURNING`, LAST lock of the chunk | ticket chunks |
+| 6c | `shop_sales_settings` | `lockSalesSettings`, own short transaction before the first chunk ("Paid before RepairOS") | ticket batches with deposits |
+
+A chunk is at most 500 rows in one transaction (front desk's check-in waits at most one chunk for the counter).
+`refreshCustomerCounters` at the end of a ticket chunk re-locks only customers the chunk already holds. **Undo**
+(review S5) runs in steps, each a transaction that starts with the batch row `FOR UPDATE`:
+- a **ticket batch** (≤ 2,000 rows) in one step: blockers recomputed → batch customers + customers of batch tickets
+  (3) → batch tickets (4) → batch devices (5) → counter `FOR NO KEY UPDATE` (6) → deletes (tickets cascade to their
+  notes, lines, events; then devices; then customers) → counter reset to `ticketNumberFrom` only when `nextNumber` is
+  still `ticketNumberTo + 1` → UNDONE + audit. (The story lists the counter before the deletes; taking the row locks
+  first keeps the global order, and the deletes take no new locks.)
+- a **customer batch** (≤ 20,000): step 1 recomputes the blockers and sets `undoStartedAt`; each next step takes up to
+  `IMPORT_UNDO_CHUNK` (1,000) unused batch customers (3, sorted) → their batch devices (5) → "used" re-checked under
+  the locks → deletes; then the batch's devices on other customers (5) the same way; the last step marks UNDONE.
+  Anything used while the undo runs is kept (`lastError`, audit `keptCustomers` / `keptDevices`).
+
+`import_batches.undoStartedAt` (undo deletes started) and `rowsPurgedAt` (set by `app_purge_import_batch_rows` with
+the rows it deletes; errors.csv is then 410) come from migration `20270105120000_sprint7_review_imports_beta`, with
+`app_stale_import_batches(activeMinutes, undoMinutes, limit)` (SECURITY DEFINER, pinned search_path, refuses a tenant
+transaction): ids, shopId, status and `undoStarted` of batches stuck in QUEUED / RUNNING / UNDOING across shops.
+`sweepStaleImports(db, { enqueue, … })` locks and re-checks each one in its shop's tenant transaction, then re-sends the
+run (QUEUED / RUNNING), re-sends the undo (deletes started) or puts the batch back to its completed status (undo
+never started), audits `import.recovered`, and enqueues after the commit. Used by the worker's daily `import-sweep`
+(onto the API's BullMQ `import` queue) and the API's daily and hourly crons.
+
+### Sprint 7: support-email retry
+
+`support_requests` (tenant table, RLS `support_requests_tenant`, no DELETE for the app role) records its own send
+state: `emailedAt` (null = the support inbox has not received it) and `emailAttempts` (every try, the first one in
+POST /api/support/requests included). `app_support_emails_due(maxAttempts, minAgeMinutes, maxAgeDays, limit)`
+(SECURITY DEFINER, pinned search_path, refuses a tenant transaction; migration
+`20270103090000_sprint7_support_email_retry`) returns ids + shopId of unsent requests across shops.
+`retrySupportEmails(db, { send, … })` claims one attempt per request in that shop's tenant transaction
+(`emailAttempts` compare-and-increment, so two runs never send the same attempt), sends, then sets `emailedAt`. Used by
+the worker's daily `support-email-retry` and the API's daily cron with the contracts `SUPPORT_EMAIL_*` bounds.
+
+`early_access_requests` (platform table, no RLS, no DELETE for the app role) does the same since the Sprint 7 review:
+`emailedAt` only once the support inbox got it, `emailAttempts` every try. `retryEarlyAccessEmails(db, { send, … })`
+(worker `early-access-email-retry`, API daily cron, contracts `EARLY_ACCESS_EMAIL_*` bounds) reads due rows directly
+(partial index on unsent rows) and claims each attempt with the same compare-and-increment.
 
 ### Rules built into the schema
 

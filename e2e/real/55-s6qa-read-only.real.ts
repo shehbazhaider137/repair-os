@@ -115,13 +115,13 @@ async function tooltipOf(page: Page, name: RegExp | string) {
 
 test('RO-03 UI owner: banner "Your trial has ended. Subscribe to keep working.", write buttons disabled with the owner tooltip; Close register and Export stay enabled', async ({ page }) => {
   await signInContext(page, s.owner.email);
-  await page.goto('/tickets');
+  // BUG-S7RS-01: /tickets crashes for the owner in a read-only shop (pinned in RO-03b), so the tooltip is checked on
+  // /customers, which has the same WriteButton gating.
+  await page.goto('/customers');
   await expect(page.getByText('Your trial has ended. Subscribe to keep working.').first()).toBeVisible();
-  await tooltipOf(page, 'New ticket');
+  await tooltipOf(page, /New customer/);
   await expect(page.getByText('Read-only: subscribe in Settings → Billing to make changes').filter({ visible: true })).not.toHaveCount(0);
   await page.screenshot({ path: shot6('ro-03-owner-tooltip') });
-  await page.goto('/customers');
-  await tooltipOf(page, /New customer/);
   await page.goto('/inventory');
   await tooltipOf(page, /New product|Add product/);
   await page.goto(`/customers/${ticket.customer.id}`);
@@ -133,6 +133,16 @@ test('RO-03 UI owner: banner "Your trial has ended. Subscribe to keep working.",
   await page.keyboard.press('Escape');
   await page.goto('/reports/sales');
   await expect(page.getByRole('button', { name: /Export CSV/ }).first()).not.toHaveAttribute('aria-disabled', 'true');
+});
+
+test('RO-03b (BUG-S7RS-01, fixed): in a read-only shop the owner\'s Tickets list and a customer\'s Devices tab load', async ({ page }) => {
+  await signInContext(page, s.owner.email);
+  await page.goto('/tickets');
+  await expect(page.getByRole('heading', { level: 1, name: 'Tickets' })).toBeVisible();
+  await tooltipOf(page, 'New ticket');
+  await page.goto(`/customers/${ticket.customer.id}?tab=devices`);
+  await expect(page.getByRole('heading', { level: 1, name: /Rosa Reader/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Actions for / }).first()).toBeVisible();
 });
 
 test('RO-04 UI front desk: tooltip "Read-only: ask the owner to subscribe"; POS cannot take payment; register close stays enabled (second session)', async ({ page }) => {
@@ -194,12 +204,13 @@ test('RO-07 payment-failed read-only (GB): owner tooltip says update the card; c
   const r = await call(gb.fd.ctx, 'POST', '/api/customers', { kind: 'PERSON', firstName: 'Pf', lastName: 'X', email: uniqueEmail('pf'), phones: [] });
   expect(r.body.details?.reason).toBe('PAYMENT_FAILED');
   await signInContext(page, gb.owner.email);
-  await page.goto('/tickets');
-  await tooltipOf(page, 'New ticket');
+  // BUG-S7RS-01: the owner's /tickets crashes while read-only (RO-03b), so check the same gating on /customers.
+  await page.goto('/customers');
+  await tooltipOf(page, /New customer/);
   await expect(page.getByText('Read-only: update the card in Settings → Billing to make changes').filter({ visible: true })).not.toHaveCount(0);
   await testActionApi(gb.owner.ctx, 'pay_failed_payment');
   await page.reload();
-  await expect(page.getByRole('main').getByRole('button', { name: 'New ticket' }).or(page.getByRole('main').getByRole('link', { name: 'New ticket' })).first()).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByRole('main').getByRole('button', { name: /New customer/ }).or(page.getByRole('main').getByRole('link', { name: /New customer/ })).first()).not.toHaveAttribute('aria-disabled', 'true');
 
   const pk = await shop5('PK', 'ROcx');
   await subscribeApi(pk.owner.ctx);

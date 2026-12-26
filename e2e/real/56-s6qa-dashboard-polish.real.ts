@@ -156,17 +156,34 @@ test('DSH-05 load error shows "We couldn\'t load this page", Try again and the r
   await page.unroute('**/api/reports/payments?**');
   await page.goto('/this-does-not-exist');
   await expect(page.getByText(/Page not found|This page doesn.t exist/).first()).toBeVisible();
-  await page.goto('/tickets');
+  // BUG-S7RS-01: going offline on the owner's /tickets crashes the page (pinned in DSH-05b), so check on /customers.
+  await page.goto('/customers');
   await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
   await context.setOffline(true);
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
   await expect(page.getByText("You're offline. Changes won't be saved.")).toBeVisible();
-  const nt = page.getByRole('main').getByRole('button', { name: 'New ticket' }).or(page.getByRole('main').getByRole('link', { name: 'New ticket' })).first();
+  const nt = page.getByRole('main').getByRole('button', { name: /New customer/ }).or(page.getByRole('main').getByRole('link', { name: /New customer/ })).first();
   await expect(nt).toHaveAttribute('aria-disabled', 'true');
   await page.screenshot({ path: shot6('dsh-05-offline') });
   await context.setOffline(false);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(page.getByText("You're offline. Changes won't be saved.")).toHaveCount(0);
+});
+
+test('DSH-05b BUG-S7RS-01: going offline on the owner\'s Tickets list keeps the page and disables New ticket', async ({ page, context }) => {
+  await signInContext(page, gb.s.owner.email);
+  await page.goto('/tickets');
+  await expect(page.getByRole('heading', { level: 1, name: 'Tickets' })).toBeVisible();
+  await context.setOffline(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await expect(page.getByText("You're offline. Changes won't be saved.")).toBeVisible();
+  try {
+    await expect(page.getByRole('heading', { level: 1, name: 'Tickets' })).toBeVisible({ timeout: 3000 });
+    const nt = page.getByRole('main').getByRole('button', { name: 'New ticket' }).or(page.getByRole('main').getByRole('link', { name: 'New ticket' })).first();
+    await expect(nt).toHaveAttribute('aria-disabled', 'true');
+  } finally {
+    await context.setOffline(false);
+  }
 });
 
 test('DSH-06 dashboard axe at 1024 and 1440 (owner with Business row, waiting list and Getting started)', async ({ page }) => {

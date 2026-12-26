@@ -1,0 +1,33 @@
+# gitleaks config (story §1.6). Default rules plus allow-lists for values that are fake on purpose and never used
+# outside local/CI stacks. Add a path here only with a comment saying why the value is not a secret.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Known fake values"
+paths = [
+  '''^pnpm-lock\.yaml$''',
+]
+regexes = [
+  # CI-only values visible in .github/workflows/ci.yml (named as CI-only there).
+  '''ci-only-secret-not-used-anywhere-else-000''',
+  '''Y2ktb25seS1rZXktMzItYnl0ZXMtbG9uZy0wMDAwMDA=''',
+  # Stripe/Twilio documented test fixtures used by unit tests.
+  '''whsec_test_[A-Za-z0-9_]*''',
+]
+
+# Exact fixture values, each only in the file that holds it (condition AND: path and value must both match). No whole
+# file or folder is ignored: a new value in loadtest/config/ or .env.example is scanned like any other (review N2).
+[[allowlists]]
+description = "Load-test stack: fixed, documented throwaway encryption key (loadtest/config/api.env, local Docker only)"
+condition = "AND"
+paths = ['''^loadtest/config/api\.env$''']
+regexTarget = "secret"
+regexes = ['''^bG9hZHRlc3Qtb25seS1ub3QtYS1zZWNyZXQtMzJieXQ=$''']
+
+[[allowlists]]
+description = "Stripe key-shape placeholders in API tests (they check that live/test keys are refused, never real keys)"
+condition = "AND"
+paths = ['''^apps/api/test/(api|sprint2-db)\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^sk_(live|test)_placeholder$''']

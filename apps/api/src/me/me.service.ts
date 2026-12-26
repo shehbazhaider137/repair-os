@@ -1,11 +1,14 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { bannerFor, hasPermission, type MeResponse, permissionsFor } from '@repairos/contracts';
+import { backupCodesLeftOf } from '../auth/auth-front';
+import { FeatureFlagsService } from '../beta/feature-flags.service';
+import { ACTIVE_IMPORT_STATUSES, bannerFor, hasPermission, type ImportBatchStatus, importKindParamOf, type MeResponse, permissionsFor, shouldPromptTwoFactor } from '@repairos/contracts';
 import type { AuthContext } from '../auth/auth-context';
 import { forbidden } from '../common/errors';
 import { BillingAccessService } from '../billing/billing-access.service';
 import { CONFIG, type AppConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { ShopsService, toShopDto } from '../shops/shops.service';
+import { meUserData } from './me-read';
 
 @Injectable()
 export class MeService {
@@ -14,29 +17,47 @@ export class MeService {
     @Inject(CONFIG) private readonly config: AppConfig,
     @Inject(BillingAccessService) private readonly billing: BillingAccessService,
     @Inject(ShopsService) private readonly shops: ShopsService,
+    @Inject(FeatureFlagsService) private readonly flags: FeatureFlagsService,
   ) {}
 
+  /**
+   * PERF-01: one transaction for the whole response. With an active shop it is that shop's scoped transaction (app.shop_id
+   * and app.user_id set), otherwise `userTx`. The user-level reads are raw SQL under the same RLS policies `userTx` relies
+   * on (`memberships_self_read`, `shops_member_read`, `app_owned_shops_billing()` by app.user_id), so they return the
+   * same rows in either transaction; the shop-level reads go through the scoped client. Was 7 transactions and 3
+   * statements outside any transaction.
+   */
   async getMe(auth: AuthContext): Promise<MeResponse> {
     const userId = auth.user.id;
-    // ACTIVE memberships only (Risk #1); the RLS shop read policy also requires ACTIVE.
-    const memberships = await this.prisma.forUser(userId, (tx) =>
-      tx.membership.findMany({
-        where: { userId, status: 'ACTIVE' },
-        include: { shop: { select: { name: true } } },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      }),
-    );
+    const now = new Date();
+    const shopId = auth.activeShop?.shopId ?? null;
+    const canImport = !!auth.activeShop && hasPermission(auth.activeShop.role, 'data.import');
 
-    let activeShop: MeResponse['activeShop'] = null;
-    if (auth.activeShop) {
-      const row = await this.prisma.forShop({ shopId: auth.activeShop.shopId, userId }).client.shop.findFirst();
-      activeShop = row ? toShopDto(row) : null;
-    }
+    const data = shopId
+      ? await this.prisma.forShop({ shopId, userId }).tx(async (tx) => {
+          const [user, shopRow, billing, flags, batch] = await Promise.all([
+            meUserData(tx, userId, now),
+            tx.shop.findFirst(),
+            this.billing.inTx(tx, shopId, { now }),
+            this.flags.inTx(tx),
+            canImport
+              ? tx.importBatch.findFirst({
+                  where: { status: { in: [...ACTIVE_IMPORT_STATUSES] } },
+                  select: { id: true, kind: true, status: true, createdByUserId: true },
+                })
+              : null,
+          ]);
+          return { user, shopRow, access: billing.access, flags, batch };
+        })
+      : { user: await this.prisma.forUser(userId, (tx) => meUserData(tx, userId, now)), shopRow: null, access: null, flags: this.flags.global(), batch: null };
+    const { memberships, owned, userRow, twoFactor, dismissedAnnouncementIds } = data.user;
+
+    const activeShop: MeResponse['activeShop'] = data.shopRow ? toShopDto(data.shopRow) : null;
     const role = activeShop ? (auth.activeShop?.role ?? null) : null;
     let billing: MeResponse['billing'];
-    if (activeShop && role) {
+    if (activeShop && role && data.access) {
       // Sprint 6 (B6.4): the access state for `useCanWrite()` and the frame banner, for this viewer.
-      const access = await this.billing.forShop(activeShop.id, userId);
+      const access = data.access;
       const isOwnerBilling = hasPermission(role, 'billing.manage');
       billing = {
         mode: access.mode,
@@ -50,24 +71,55 @@ export class MeService {
       };
     }
 
+    // Sprint 7 (screen spec §17 ask 1): security fields, flags, announcement dismissals.
+    const flags = data.flags;
+    const twoFactorEnabled = userRow?.twoFactorEnabled === true;
+    const isOwner = role === 'OWNER';
+    const user: MeResponse['user'] = {
+      ...auth.user,
+      emailVerified: userRow?.emailVerified === true,
+      twoFactorEnabled,
+      backupCodesLeft: twoFactorEnabled ? await backupCodesLeftOf(twoFactor, this.config.authSecret) : 0,
+      twoFactorPromptDismissedAt: userRow?.twoFactorPromptDismissedAt?.toISOString() ?? null,
+      showTwoFactorPrompt: shouldPromptTwoFactor({
+        isOwner,
+        twoFactorEnabled,
+        flagOn: flags['security.2faPrompt'],
+        dismissedAt: userRow?.twoFactorPromptDismissedAt ?? null,
+        now,
+      }),
+      lastSeenChangelogAt: userRow?.lastSeenChangelogAt?.toISOString() ?? null,
+    };
+    // Sprint 7 (contract ask 17): the shop's running import, for users who can import.
+    let runningImport: MeResponse['runningImport'];
+    const b = activeShop && role && hasPermission(role, 'data.import') ? data.batch : null;
+    if (b) {
+      runningImport = { batchId: b.id, kind: importKindParamOf(b.kind as 'CUSTOMERS' | 'TICKETS'), status: b.status as ImportBatchStatus, startedByMe: b.createdByUserId === userId };
+    }
+
     return {
-      user: auth.user,
+      user,
       memberships: memberships.map((m) => ({
         shopId: m.shopId,
-        shopName: m.shop.name,
+        shopName: m.shopName,
         role: m.role,
         status: m.status,
         membershipId: m.id,
         lowStockDigest: m.lowStockDigest,
+        isOwner: m.role === 'OWNER',
+        welcomeSeenAt: m.welcomeSeenAt?.toISOString() ?? null,
       })),
       activeShop,
       role,
       permissions: permissionsFor(role),
       accessRemoved: await this.accessRemoved(auth, activeShop !== null),
-      deployment: { staging: this.config.staging, billingProvider: this.config.billing.provider },
+      deployment: { staging: this.config.staging, billingProvider: this.config.billing.provider, signupMode: this.config.signupMode },
       ...(billing ? { billing } : {}),
       // Sprint 6 (B8, F28): whether "Create a new shop" will succeed, and why not.
-      shopCreation: await this.shops.creationState(userId).then(({ owned: _owned, ...c }) => c),
+      shopCreation: await this.shops.creationStateFrom(owned, userId, now).then(({ owned: _owned, ...c }) => c),
+      flags,
+      dismissedAnnouncementIds,
+      ...(runningImport ? { runningImport } : {}),
     };
   }
 

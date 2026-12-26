@@ -50,9 +50,9 @@ import { useMoney } from '@/components/quote/QuotePanel';
 import { useCan } from '@/components/RequirePermission';
 import { CollectDialog } from '@/components/tickets/CollectDialog';
 import type { CartState } from '@/lib/cart';
-import { errorDetails, errorMessage, hasErrorCode } from '@/lib/errors';
+import { errorDetails, errorMessage, hasErrorCode, moneyWriteError } from '@/lib/errors';
 import { useClaimKey } from '@/lib/hotkey-claims';
-import { isNetworkError, useMoneyAttempt, withNetworkRetry } from '@/lib/money-attempt';
+import { isNetworkError, keepsKey, useMoneyAttempt, withNetworkRetry } from '@/lib/money-attempt';
 import { checkoutSale } from '@/lib/sales-api';
 import { maskEmail } from '@/lib/sales-display';
 import { useInvalidateMoney } from '@/lib/sales-queries';
@@ -61,6 +61,7 @@ import { ChangeDue } from './Badges';
 import { EmailReceiptDialog, SalesPrintFrame } from './SalesPrint';
 import { RequireSession } from './RegisterBar';
 import { TenderPanel } from './TenderPanel';
+import { AddPaidBeforeButton, ImportedDepositBanner, paidBeforeMethod } from '@/components/imports/ImportedDeposit';
 
 const TotalsChangedDetails = z.object({ preview: SalesPreviewResponse });
 
@@ -168,8 +169,9 @@ export function PaymentDialog({
       onDone(r);
     },
     onError: (e) => {
-      if (isNetworkError(e)) return; // same key (and the same signature) on Try again
-      attempt.markFailed();
+      // No response, or 503 SERVICE_UNAVAILABLE (may have finished): same key (and the same signature) on Try again.
+      if (keepsKey(e)) return;
+      attempt.markFailed(e);
       // A refused request never claimed the staged signature, but SIGNATURE_REQUIRED / an expired or foreign upload
       // need a new one: capture again on the next Complete.
       if (hasErrorCode(e, 'SIGNATURE_REQUIRED', 'UPLOAD_EXPIRED', 'NOT_FOUND')) setPickup(null);
@@ -217,6 +219,11 @@ export function PaymentDialog({
 
   if (done) return <SaleComplete r={done} onNewSale={onClose} />;
   const handedBack = preview.tickets.filter((tk) => collect.includes(tk.id));
+  // Spec sprint7 §8.12 / U37: one click adds the imported deposit as a "Paid before RepairOS" tender (editable).
+  const paidBefore = paidBeforeMethod(methods);
+  const importedDeposits = preview.tickets.filter((tk) => tk.importedDeposit && tk.importedDeposit.amountMinor > 0);
+  const importedTotal = importedDeposits.reduce((sum, tk) => sum + (tk.importedDeposit?.amountMinor ?? 0), 0);
+  const alreadyAdded = !!paidBefore && tenders.some((x) => x.method === 'OTHER' && x.otherMethodId === paidBefore.id);
 
   const completeLabel = busy
     ? 'Completing…'
@@ -245,8 +252,25 @@ export function PaymentDialog({
           ) : hasErrorCode(complete.error, 'IDEMPOTENCY_KEY_REUSED') ? (
             <Banner status="error" title={errorMessage(complete.error)} endContent={<WriteButton label="Start the payment again" size="sm" variant="secondary" onClick={() => (attempt.renew(), setTenders([]), complete.reset())} />} />
           ) : (
-            <Banner status="error" title={errorMessage(complete.error)} />
+            <Banner {...moneyWriteError(complete.error, money)} />
           )
+        ) : null}
+        {importedTotal > 0 && returnDue === 0 && due > 0 ? (
+          <ImportedDepositBanner
+            deposit={{ amountMinor: importedTotal, currency: importedDeposits[0]!.importedDeposit!.currency }}
+            endContent={
+              paidBefore ? (
+                <AddPaidBeforeButton
+                  isDisabled={busy || alreadyAdded || remaining === 0}
+                  onAdd={() =>
+                    change_(() =>
+                      setTenders((ts) => [...ts, { method: 'OTHER', otherMethodId: paidBefore.id, label: paidBefore.label, amountMinor: Math.min(importedTotal, remaining), reference: null }]),
+                    )
+                  }
+                />
+              ) : undefined
+            }
+          />
         ) : null}
         <HStack gap={6} vAlign="start" wrap="wrap">
           <VStack gap={4} width={380}>

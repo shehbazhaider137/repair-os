@@ -15,6 +15,9 @@ import {
   SPRINT4_SYSTEM_AUDIT_ACTIONS,
   SPRINT5_AUDIT_ACTIONS,
   SPRINT6_AUDIT_ACTIONS,
+  SPRINT7_ACCOUNT_AUDIT_ACTIONS,
+  SPRINT7_AUDIT_ACTIONS,
+  SPRINT7_REVIEW_AUDIT_ACTIONS,
   AuditEventDetail,
   AuditEventListResponse,
   type StaffListItem,
@@ -276,8 +279,8 @@ const SPRINT5_SALES_ACTIONS = [
 ] as const;
 /** Sprint 6 actions written by the dashboard module and the Tax page (G16, F36). */
 const SPRINT6_DASHBOARD_ACTIONS = ['shop.tax_reviewed', 'shop.getting_started_dismissed', 'shop.getting_started_restored'] as const;
-/** Sprint 6 actions written by the reports module. */
-const SPRINT6_REPORTS_ACTIONS = ['report.exported'] as const;
+/** Sprint 6 actions written by the reports module (plus Sprint 7 PERF-09's `report.export_started`). */
+const SPRINT6_REPORTS_ACTIONS = ['report.exported', 'report.export_started'] as const;
 /**
  * Sprint 6 billing actions: written by the billing module and asserted (entity, before/after, actor user or system)
  * in test/billing.test.ts and test/billing-stripe.test.ts; most have actor system (webhooks, daily job, support CLI),
@@ -330,7 +333,17 @@ describe('every audit action (22 Sprint 1 + 12 Sprint 2 + 20 Sprint 3) writes an
     // started) are declared by the foundation; the billing / reports / dashboard modules write them and move them into
     // WRITTEN_ACTIONS.
     expect(SPRINT6_AUDIT_ACTIONS).toHaveLength(16);
-    const notYet = [...SPRINT4_AUDIT_ACTIONS, ...SPRINT4_SYSTEM_AUDIT_ACTIONS, ...SPRINT5_AUDIT_ACTIONS, ...SPRINT6_AUDIT_ACTIONS].filter(
+    // Sprint 7 import / export-refusal actions are written and asserted in test/imports.test.ts and
+    // test/customer-export.test.ts; the review's import.retried / cancelled / recovered in
+    // test/sprint7-review-imports.test.ts.
+    const notYet = [
+      ...SPRINT4_AUDIT_ACTIONS,
+      ...SPRINT4_SYSTEM_AUDIT_ACTIONS,
+      ...SPRINT5_AUDIT_ACTIONS,
+      ...SPRINT6_AUDIT_ACTIONS,
+      ...SPRINT7_AUDIT_ACTIONS,
+      ...SPRINT7_REVIEW_AUDIT_ACTIONS,
+    ].filter(
       (x) =>
         !(SPRINT4_WRITTEN as readonly string[]).includes(x) &&
         !(SPRINT5_REGISTER_ACTIONS as readonly string[]).includes(x) &&
@@ -339,7 +352,9 @@ describe('every audit action (22 Sprint 1 + 12 Sprint 2 + 20 Sprint 3) writes an
         !(SPRINT6_BILLING_ACTIONS as readonly string[]).includes(x) &&
         !(SPRINT6_DASHBOARD_ACTIONS as readonly string[]).includes(x),
     ) as readonly string[];
-    expect(new Set([...WRITTEN_ACTIONS, ...SPRINT6_BILLING_ACTIONS])).toEqual(
+    // Sprint 7: `flags.changed` is written by the flags:set CLI (test/sprint7-beta.test.ts asserts the row).
+    expect(SPRINT7_ACCOUNT_AUDIT_ACTIONS).toEqual(['flags.changed']);
+    expect(new Set([...WRITTEN_ACTIONS, ...SPRINT6_BILLING_ACTIONS, ...SPRINT7_ACCOUNT_AUDIT_ACTIONS])).toEqual(
       new Set(AUDIT_ACTIONS.filter((x) => !notYet.includes(x))),
     );
     expect(AUDIT_ACTIONS.slice(0, 34)).toEqual(WRITTEN_ACTIONS.slice(0, 34));
@@ -388,7 +403,9 @@ describe('Sprint 2 audit rows (A12)', () => {
     expect(label('ticket_status.reordered')).toBe('Audit Shop 2');
     expect(label('shop.ticket_settings_updated')).toBe('Audit Shop 2');
     const all = JSON.stringify(await auditOf(adminDb, owner.shopId));
-    for (const pii of ['Audrey', 'Audit Audit', sprint2.ticket.customer.phones[0]!.e164, sprint2.ticket.device.imei!, '5555']) expect(all).not.toContain(pii);
+    for (const pii of ['Audrey', 'Audit Audit', sprint2.ticket.customer.phones[0]!.e164, sprint2.ticket.device.imei!]) expect(all).not.toContain(pii);
+    // Sprint 7 BF2: the PIN as a whole token only: generated ids may contain the substring "5555".
+    expect(all).not.toMatch(/(?<![A-Za-z0-9])5555(?![A-Za-z0-9])/);
     const settings = AuditEventDetail.parse(
       (await owner.agent.get(`/api/audit-events/${page.items.find((i) => i.action === 'shop.ticket_settings_updated')!.id}`).expect(200)).body,
     );

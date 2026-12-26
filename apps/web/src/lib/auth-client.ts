@@ -20,9 +20,13 @@ export function authErrorMessage(
     case 'USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL':
       return 'An account with this email already exists. Sign in instead.';
     case 'PASSWORD_TOO_SHORT':
-      return 'Password is too short.';
+      return 'Use at least 10 characters.';
+    case 'PASSWORD_TOO_WEAK':
+      return 'Choose a less common password.';
   }
   if (error.status === 429) return 'Too many attempts. Wait a minute and try again.';
+  // PERF-02: the server's own "RepairOS is busy right now…" sentence, not a generic failure.
+  if (error.status === 503 && error.code === 'SERVICE_UNAVAILABLE' && error.message) return error.message;
   if (error.status !== undefined && error.status >= 500)
     return 'Something went wrong on our side. Please try again.';
   return error.message || 'Something went wrong. Please try again.';
