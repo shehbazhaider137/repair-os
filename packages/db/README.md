@@ -645,8 +645,10 @@ A chunk is at most 500 rows in one transaction (front desk's check-in waits at m
 
 `import_batches.undoStartedAt` (undo deletes started) and `rowsPurgedAt` (set by `app_purge_import_batch_rows` with
 the rows it deletes; errors.csv is then 410) come from migration `20270105120000_sprint7_review_imports_beta`, with
-`app_stale_import_batches(activeMinutes, undoMinutes, limit)` (SECURITY DEFINER, pinned search_path, refuses a tenant
-transaction): ids, shopId, status and `undoStarted` of batches stuck in QUEUED / RUNNING / UNDOING across shops.
+`app_stale_import_batches(now, activeMinutes, undoMinutes, limit)` (SECURITY DEFINER, pinned search_path, refuses a
+tenant transaction; `now` added by `20270107090000_sql_clock_audit`, NULL = the database's time): ids, shopId, status
+and `undoStarted` of batches stuck in QUEUED / RUNNING / UNDOING across shops as of the sweeper's own clock, the same
+time it re-checks each batch with.
 `sweepStaleImports(db, { enqueue, … })` locks and re-checks each one in its shop's tenant transaction, then re-sends the
 run (QUEUED / RUNNING), re-sends the undo (deletes started) or puts the batch back to its completed status (undo
 never started), audits `import.recovered`, and enqueues after the commit. Used by the worker's daily `import-sweep`
