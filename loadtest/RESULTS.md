@@ -50,6 +50,41 @@ idempotency keys, the PERF-07 number as the check-in's last statement, audit row
 
 Not measured here: the effect on Baseline p95 (checkout was 424 ms against 400 ms). The next DevOps run should show it.
 
+### PERF-11 under contention: the bundles were JIT-compiled (Sprint 8 gate fix)
+
+**Symptom.** The full parallel `pnpm test` run failed on Sprint 8 with 33, then 59 API failures (503 "RepairOS is busy",
+"Transaction already closed ... timeout 5000 ms, however 7143 ms passed", 30 s test timeouts), while Sprint 7 passed the
+same run and Sprint 8's API tests passed on their own. The API suite took 3,058 s in the failing run against 609 s on
+Sprint 7 (`tickets.test.ts` 25 s → 293 s, `notifications.test.ts` 18 s → 252 s, `sales-checkout.test.ts` 11 s →
+210 s), and stayed slow after the e2e job had finished, so it was not CPU pressure from the other jobs.
+
+**Cause.** Not a lock: Postgres JIT. Vitest orders files by its cached durations, and in those runs
+`reports-performance.test.ts` ran first: it seeds one shop with 20,000 invoices whose 40,000 lines all point at one
+ticket. With those statistics the planner estimates ~10,000 invoice lines per ticket, and the ticket detail bundle's
+estimated cost became ~807,000 (most of it a refunds subquery written as `ticketId = … OR invoiceId IN (…)`: a
+sequential scan of every refund with a subquery per row). That is over `jit_above_cost` (100,000) and the optimize /
+inline thresholds (500,000), so every ticket detail, i.e. every ticket write's response, JIT-compiled ~460 functions:
+**3.4 s of CPU for a statement that executes in 2 ms** (auto_explain: `JIT: Functions: 459 ... Optimization 1967 ms,
+Emission 1490 ms, Total 3552 ms`). The transaction kept its row locks meanwhile, so concurrent writers queued behind
+it, the pool ran dry and the 5 s transaction budget expired. Sprint 7's per-table reads were each far below the
+threshold. Reproduced without any other load: `reports-performance` then `tickets` alone took 467 s (4 failures).
+
+**Fix (no round trips added, all PERF-11 statement counts unchanged):**
+
+- The tenant context statement (`packages/db/src/tenant.ts`) also does `set_config('jit', 'off', true)`: every
+  tenant transaction (API and worker) runs without JIT. SET LOCAL, so nothing stays on the pooled connection.
+  `reportTx` restores the deployment's own value (`reset_val`) in its existing `statement_timeout` statement, so the
+  reports behave as before (366-day p95 unchanged within noise: items 290 → 310 ms, sales 117 → 141 ms; targets 1,000 ms).
+- The detail bundle's refunds are a UNION of two index lookups (`shopId+ticketId`, `shopId+invoiceId`) instead of the
+  OR: estimated cost 807,000 → 88,000, and no scan of the shop's refunds. The cart bundle's products and stock levels
+  likewise (`IN (unnest(ids) UNION ticket line products)` instead of an OR that scanned every product of the shop).
+- Hand-run on the seeded database, the same detail statement: 3,459 ms with JIT → 2.3 ms with `jit = off` (2.9 ms
+  with JIT on but the UNION rewrite alone).
+- `apps/api/test/perf11-contention.test.ts` guards it: jit is off inside a tenant transaction (and not after it),
+  reports keep `reset_val`, and with every JIT threshold at 0 a tenant statement's EXPLAIN shows no JIT section.
+
+After: `reports-performance` then `tickets` takes 14 s (was 467 s); the full parallel run passes (see the hand-off).
+
 **PERF-12 (harness):** checkout now collects the ticket it sells, and the technician journey ends with "collect and
 close" (up to 3 front desk check-ins of its shop go Ready for pickup → Collected; 2 requests each, about 1.6 a journey
 on average, so its request estimate is 9.2). New counters `tickets_opened` / `tickets_closed`. Smoke-tested only: 90 s at

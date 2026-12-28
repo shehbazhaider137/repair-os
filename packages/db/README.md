@@ -174,6 +174,11 @@ With no `app.shop_id` set, the app role sees **zero** tenant rows and cannot wri
 The settings are transaction-local (`set_config(name, value, true)`, i.e. `SET LOCAL`), so they can never
 leak to another request through the connection pool.
 
+The same statement also sets `jit = off` (Sprint 8): the single-statement bundles (ticket / invoice detail, cart) have
+dozens of correlated subqueries, and with skewed statistics their estimated cost passed `jit_above_cost`, so Postgres
+spent ~3.5 s compiling a 2 ms query (loadtest/RESULTS.md, "PERF-11 under contention"). `reportTx` puts the
+deployment's own JIT setting back for its snapshot.
+
 ```ts
 import { createPrismaClient, tenantDb, userTx } from '@repairos/db';
 
