@@ -14,6 +14,11 @@ ALTER TABLE "early_access_requests" ADD CONSTRAINT "early_access_requests_email_
 -- Unsent early-access emails, oldest first (the daily retry).
 CREATE INDEX "early_access_requests_unsent_idx" ON "early_access_requests"("createdAt") WHERE "emailedAt" IS NULL;
 
+-- The two functions below already exist and are owned by repairos_definer (SEC-11). Replacing a function needs its
+-- owner: a superuser is, but a managed-Postgres login (Neon's neondb_owner) is only a member WITH INHERIT FALSE, SET TRUE,
+-- so it acts as the owner explicitly here and goes back to itself at the end (staging P3009, Sprint 8).
+SET ROLE repairos_definer;
+
 -- The 7-day purge also records that the batch's rows are gone (same condition as before).
 CREATE OR REPLACE FUNCTION app_purge_import_batch_rows(p_days integer)
   RETURNS integer
@@ -64,3 +69,5 @@ END
 $$;
 REVOKE ALL ON FUNCTION app_stale_import_batches(integer, integer, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app_stale_import_batches(integer, integer, integer) TO repairos_app;
+
+RESET ROLE;
