@@ -260,9 +260,10 @@ Customer + device imports and open-ticket imports (`apps/api/src/imports/`, shap
 - **Dry run first:** the upload (≤ 4 MB; ≤ 20,000 customer or ≤ 2,000 ticket rows) is parsed, mapped and evaluated
   without writing; the preview (cells, rows, mapping) lives in Redis in 500-row chunks for 30 minutes. Passcode-like
   columns are always ignored; every CSV the API writes escapes formula characters.
-- **Commit is a background job** (`Idempotency-Key`, 202): 500-row chunks, one transaction each, resumable after a
-  failure. Transports: the API's own BullMQ `import` worker with `QUEUE_TRANSPORT=bullmq` (`IMPORT_WORKER=0` turns it
-  off), or the Vercel Queue `repairos-import`. One import or undo runs per shop at a time (partial unique index on
+- **Commit is a background job** (`Idempotency-Key`, 202): 100-row chunks (PERF-10), one short transaction each,
+  resumable after a failure. Runner: `packages/db/src/imports/runner.ts`. Consumers: apps/worker's BullMQ `import`
+  queue on its own small pool with `QUEUE_TRANSPORT=bullmq` (`IMPORT_CONSUMER=api` runs it in the API instead, the
+  fallback where no worker runs), or the Vercel Queue `repairos-import` function. One import or undo runs per shop at a time (partial unique index on
   `import_batches`; 409 `IMPORT_IN_PROGRESS`). Lock order: `packages/db/README.md`.
 - **Never overwrites:** existing customers are matched (external id, phone, email; never a name alone) and skipped, or
   only their empty fields filled. Imported tickets get new gapless numbers, keep `externalRef`, send no customer

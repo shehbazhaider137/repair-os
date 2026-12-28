@@ -1,4 +1,13 @@
-import { applyPoolSize, poolSettingsFromEnv, type PoolSizeSource, resolveAppDatabaseUrl } from '@repairos/db';
+import {
+  applyPoolSize,
+  type ImportConsumer,
+  parseImportConsumer,
+  parseImportPoolSize,
+  poolSettingsFromEnv,
+  type PoolSizeSource,
+  resolveAppDatabaseUrl,
+  withConnectionLimit,
+} from '@repairos/db';
 import { type EmailConfig, isDevNodeEnv, loadEmailConfig, requireNodeEnv } from '@repairos/email';
 
 export interface WorkerConfig {
@@ -15,6 +24,21 @@ export interface WorkerConfig {
   email: EmailConfig;
   /** Sprint 7 (CS1) SUPPORT_EMAIL, the support inbox (same as the API's). Unset: the support-email retry does nothing. */
   supportEmail: string | null;
+  /**
+   * Sprint 8 (PERF-10) IMPORT_CONSUMER: `worker` (default) → this process consumes the BullMQ `import` queue; `api`
+   * (the API does, fallback) or `none` → it doesn't. The stuck-import sweeper runs here either way.
+   */
+  importConsumer: ImportConsumer;
+  /** Deprecated IMPORT_WORKER or IMPORT_CONSUMER=none: logged once at startup. */
+  importConsumerWarning: string | null;
+  /**
+   * The import runner's own pool: appDatabaseUrl with `connection_limit` = IMPORT_DATABASE_POOL_SIZE (default 2), so
+   * a long import never takes the connections of the other queues. Null without a database or when not consuming.
+   */
+  importDatabaseUrl: string | null;
+  importPoolSize: number;
+  /** IMPORT_LOG_CHUNKS=1: log each import chunk's row count and duration (ids and numbers only). */
+  importLogChunks: boolean;
 }
 
 /**
@@ -35,6 +59,8 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
   const poolSettings = poolSettingsFromEnv(env);
   const pooled = rawDatabaseUrl ? applyPoolSize(rawDatabaseUrl, poolSettings) : null;
   const appDatabaseUrl = pooled?.url ?? null;
+  const importConsumer = parseImportConsumer(env);
+  const importPoolSize = parseImportPoolSize(env.IMPORT_DATABASE_POOL_SIZE);
   return {
     nodeEnv,
     logLevel: env.LOG_LEVEL ?? 'info',
@@ -43,5 +69,10 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
     databasePool: pooled ? { connectionLimit: pooled.connectionLimit, source: pooled.source } : null,
     email,
     supportEmail: env.SUPPORT_EMAIL?.trim() || null,
+    importConsumer: importConsumer.consumer,
+    importConsumerWarning: importConsumer.warning,
+    importDatabaseUrl: appDatabaseUrl && importConsumer.consumer === 'worker' ? withConnectionLimit(appDatabaseUrl, importPoolSize) : null,
+    importPoolSize,
+    importLogChunks: env.IMPORT_LOG_CHUNKS?.trim() === '1',
   };
 }

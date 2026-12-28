@@ -4,6 +4,7 @@ import {
   FieldKeyError,
   isFieldKeyUnset,
   parseFieldKeyring,
+  parseImportConsumer,
   type PoolSettings,
   poolSettingsFromEnv,
   resolveAppDatabaseUrl,
@@ -154,7 +155,11 @@ export interface AppConfig {
    * (`pnpm flags:set`); ImportsService ORs the two, and FLAGS_FORCE_OFF=import.openTickets wins over both.
    */
   importOpenTickets: boolean;
-  /** Sprint 7 §3.3: run the BullMQ `import` worker inside the API process (QUEUE_TRANSPORT=bullmq; IMPORT_WORKER=0 turns it off). */
+  /**
+   * Sprint 7 §3.3 / Sprint 8 PERF-10: consume the BullMQ `import` queue inside the API process. Only with
+   * QUEUE_TRANSPORT=bullmq and IMPORT_CONSUMER=api (the fallback for hosts without apps/worker; the default
+   * `worker` runs imports in apps/worker with their own pool). Never in tests (they drive ImportRunner directly).
+   */
   importWorker: boolean;
 }
 
@@ -279,6 +284,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (env.IMPORT_OPEN_TICKETS?.trim() && !isDevNodeEnv(nodeEnv)) {
     warnings.push('IMPORT_OPEN_TICKETS is ignored outside development/test: use the import.openTickets flag (pnpm flags:set)');
   }
+  // PERF-10: who consumes the BullMQ `import` queue (apps/worker by default; IMPORT_CONSUMER=api is the fallback).
+  const importConsumer = parseImportConsumer(env);
+  if (importConsumer.warning && queueTransport === 'bullmq') warnings.push(importConsumer.warning);
   const config: AppConfig = {
     nodeEnv,
     staging: isStagingEnv(env),
@@ -322,7 +330,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     gitSha: (env.VERCEL_GIT_COMMIT_SHA ?? env.GIT_SHA)?.trim().slice(0, 40) || null,
     warnings,
     importOpenTickets: isDevNodeEnv(nodeEnv) && parseFlag(env.IMPORT_OPEN_TICKETS, true),
-    importWorker: queueTransport === 'bullmq' && parseFlag(env.IMPORT_WORKER, nodeEnv !== 'test'),
+    importWorker: queueTransport === 'bullmq' && importConsumer.consumer === 'api' && nodeEnv !== 'test',
   };
   // Review fix 1: one source of truth for the billing provider (the notification engine reads notify.billingProvider).
   config.notify.billingProvider = config.billing.provider;

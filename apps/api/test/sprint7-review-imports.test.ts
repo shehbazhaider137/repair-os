@@ -147,7 +147,7 @@ describe('S3: rows naming the same new customer share one customer', () => {
     expect((await adminDb.customer.findUniqueOrThrow({ where: { id: jo } })).openTicketCount).toBe(3);
   });
 
-  it('across chunks: row 2 and row 502 (another 500-row chunk) share the customer', async () => {
+  it('across chunks: row 2 and row 502 (another chunk) share the customer', async () => {
     const shop = await ownerWithShop(app, { shopName: 'S3 chunks' });
     const ph = phone();
     const rows = [
