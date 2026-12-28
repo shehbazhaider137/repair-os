@@ -31,7 +31,7 @@ Prerequisites: local Postgres (role `repairos`) and Redis, Chromium from `PLAYWR
 4. Start: `(cd apps/api && pnpm start)`, `(cd apps/worker && pnpm start)`,
    `(cd apps/web && NEXT_DIST_DIR=.next-real API_URL=http://localhost:3740 pnpm exec next start --port 3741)`.
 5. Run: `cd e2e && REAL_SKIP_RESET=1 REAL_ALLOW_NO_OUTBOX=1 REAL_BASE_URL=http://localhost:3741 npx playwright test -c playwright.real.config.ts real/7`.
-6. Stuck imports (two phases): restart the API with `IMPORT_WORKER=0`, run `REAL_IMPORT_WORKER_OFF=1 … real/75`; restart it
+6. Stuck imports (two phases): restart the API and the worker with `IMPORT_CONSUMER=none` (before Sprint 8: `IMPORT_WORKER=0` on the API), run `REAL_IMPORT_WORKER_OFF=1 … real/75`; restart it
    with the worker on, run `REAL_IMPORT_PHASE2=1 … real/75`.
 
 Notes:
