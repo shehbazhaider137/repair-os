@@ -42,9 +42,15 @@ export interface ImportSweepDeps {
 /** Text stored in `lastError` when a stuck undo is put back (shown on the batch page). */
 export const IMPORT_UNDO_RESTORED_MESSAGE = 'Undo did not start. Nothing was deleted; you can try again.';
 
-export async function dueStaleImports(db: RawSqlTx, d: Pick<ImportSweepDeps, 'activeMinutes' | 'undoMinutes' | 'limit'>) {
+/**
+ * Stuck batches as of `now`. The caller's clock is passed in (UTC, as Prisma writes `updatedAt`), so the listing and
+ * the re-check in `sweepStaleImports` use one time: with the database's own clock a batch that became stuck between
+ * the two readings was listed, then skipped until the next sweep (backlog: SQL clock audit).
+ */
+export async function dueStaleImports(db: RawSqlTx, d: Pick<ImportSweepDeps, 'activeMinutes' | 'undoMinutes' | 'limit'>, now = new Date()) {
   return db.$queryRaw<{ id: string; shopId: string; status: string; undoStarted: boolean }[]>`
-    SELECT "id", "shopId", "status", "undoStarted" FROM app_stale_import_batches(${d.activeMinutes}::int, ${d.undoMinutes}::int, ${d.limit ?? 100}::int)`;
+    SELECT "id", "shopId", "status", "undoStarted"
+      FROM app_stale_import_batches(${now.toISOString()}::timestamp, ${d.activeMinutes}::int, ${d.undoMinutes}::int, ${d.limit ?? 100}::int)`;
 }
 
 /** Completed status a batch returns to when its undo is put back. */
@@ -55,7 +61,7 @@ export async function sweepStaleImports(
   deps: ImportSweepDeps,
 ): Promise<{ due: number; requeued: number; resumed: number; restored: number; failed: number }> {
   const now = deps.now?.() ?? new Date();
-  const due = await dueStaleImports(db, deps);
+  const due = await dueStaleImports(db, deps, now);
   const out = { due: due.length, requeued: 0, resumed: 0, restored: 0, failed: 0 };
   for (const { id, shopId } of due) {
     try {
