@@ -206,7 +206,10 @@ function deviceFrom(
   if (imei.warning) own.push(warn(f.imei, imei.warning.code, imei.warning.text));
   const serial = parseImportSerial(get(f.serial));
   if (!serial.valid) own.push(warn(f.serial, 'SERIAL_INVALID', 'Serial numbers use 4–30 letters and numbers: left empty'));
-  if (!required && !typeRaw && !brand && !model) {
+  // "Skipped" is decided from the raw cells (`get` trims, so a blank cell is empty), not from the parsed values:
+  // a brand / model that is given but too long parses to null, and must stay an ERROR rather than turn the device
+  // into a skip that OBS-4 then downgrades to a warning.
+  if (!required && !typeRaw && !get(f.brand) && !get(f.model)) {
     // Tech lead ruling (Sprint 8, OBS-4): the device is not imported anyway, so an invalid IMEI (e.g. Excel's
     // `3.52E+14`) or a too-long colour / note is a warning on the row and the customer still imports.
     messages.push(...own.map((m) => (m.level === 'error' ? { ...m, level: 'warning' as const } : m)));

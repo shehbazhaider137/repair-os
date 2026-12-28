@@ -165,6 +165,10 @@ export interface AppConfig {
 
 export const CONFIG = Symbol('CONFIG');
 
+/** Startup warning: QUEUE_TRANSPORT=bullmq with IMPORT_CONSUMER=worker (the default). */
+export const IMPORT_NEEDS_WORKER_WARNING =
+  'IMPORT_CONSUMER=worker: imports run only while apps/worker is running; on a host without the worker, set IMPORT_CONSUMER=api';
+
 /** `1`/`true`/`on` → true, `0`/`false`/`off` → false, anything else → `fallback`. */
 export function parseFlag(raw: string | undefined, fallback: boolean): boolean {
   const v = raw?.trim().toLowerCase();
@@ -287,6 +291,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   // PERF-10: who consumes the BullMQ `import` queue (apps/worker by default; IMPORT_CONSUMER=api is the fallback).
   const importConsumer = parseImportConsumer(env);
   if (importConsumer.warning && queueTransport === 'bullmq') warnings.push(importConsumer.warning);
+  // Sprint 8 review: with the default consumer, an API-only host (no apps/worker) would leave committed imports queued
+  // with nothing in the logs. Not in tests: they drive ImportRunner directly.
+  if (queueTransport === 'bullmq' && importConsumer.consumer === 'worker' && nodeEnv !== 'test') warnings.push(IMPORT_NEEDS_WORKER_WARNING);
   const config: AppConfig = {
     nodeEnv,
     staging: isStagingEnv(env),

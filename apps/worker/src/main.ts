@@ -37,7 +37,7 @@ import { recordCronRun } from '@repairos/observability';
 import { initNodeSentry } from '@repairos/observability/node';
 import { Queue, Worker } from 'bullmq';
 import { pino } from 'pino';
-import { loadWorkerConfig } from './config';
+import { importConsumerNotice, loadWorkerConfig } from './config';
 import { processEmailJob } from './email-jobs';
 import { createImportRunner, IMPORT_QUEUE, processImportJob } from './import-jobs';
 import { processJob, QUEUE_DEFAULT, redisConnection } from './jobs';
@@ -79,6 +79,9 @@ async function main() {
     logger.warn('APP_DATABASE_URL is not set: invite email status will not be tracked (development/test only)');
   }
   if (config.importConsumerWarning) logger.warn(config.importConsumerWarning);
+  // Sprint 8 review: also without a database (then the import consumer cannot start): a warn when it should consume.
+  const importNotice = importConsumerNotice(config);
+  if (importNotice) logger[importNotice.level]({ importConsumer: config.importConsumer }, importNotice.message);
 
   const markInvite = async (track: InviteEmailTracking, status: 'SENT' | 'FAILED') => {
     if (!prisma) return;
@@ -127,8 +130,6 @@ async function main() {
         logChunks: config.importLogChunks,
       });
       workers.push(new Worker<ImportSweepJob>(IMPORT_QUEUE, (job) => processImportJob(job, runner, logger), { connection, concurrency: 1 }));
-    } else {
-      logger.info({ importConsumer: config.importConsumer }, 'import queue is not consumed by this worker (IMPORT_CONSUMER)');
     }
     maintenanceQueue = new Queue(MAINTENANCE_QUEUE, { connection });
     await scheduleMaintenance(maintenanceQueue);
