@@ -1,5 +1,63 @@
 # Load test results
 
+## PERF-11 changes: fewer round trips on check-in, status change and checkout (backend, Sprint 8)
+
+Measured per request in the API's integration tests (`apps/api/test/perf-round-trips.test.ts`, real Postgres, app role
++ RLS, PrismaService counters; one request at a time on an idle process), **not** with the load test. The same file now
+fails if any of these grow again. "Statements" excludes BEGIN/COMMIT/`set_config`; "round trips" counts every
+statement sent; "tx" is pool checkouts for transactions. Before = Sprint 7 main (8599fc7), after = this change.
+
+| Request | Statements before → after | Round trips before → after | Transactions before → after |
+|---|---|---|---|
+| `POST /api/tickets/:id/status` (to In repair) | 29 → **11** | 37 → **17** | 3 → **2** |
+| `POST /api/tickets/:id/status` (Collected: closes the ticket) | 38 → **17** | 46 → **23** | 3 → **2** |
+| `POST /api/tickets` (new customer + device) | 36 → **15** | 44 → **21** | 3 → **2** |
+| `POST /api/tickets` (returning customer, Idempotency-Key: the load-test shape) | 40 → **19** | 48 → **25** | 3 → **2** |
+| `POST /api/sales/checkout` (one ticket, cash) | 55 → **23** | 63 → **29** | 3 → **2** |
+| `GET /api/tickets/:id` (side effect of the shared detail) | 20 → **4** | 25 → **9** | 2 → 2 |
+
+`pg_type` lookups (Prisma re-reads type metadata for every statement with an unknown type OID when `pgbouncer=true`),
+counted in the Postgres statement log with `?pgbouncer=true` on the app URL: the ticket detail did 2 per call (its
+warranty read was `SELECT l.*` over `invoice_lines`, which returns two enum columns), so status change and check-in had
+2 each and `GET /api/tickets/:id` 2; now 0. Checkout still has 1: Prisma binds a null `chargeMode` on the invoice-line
+insert as an untyped parameter of an enum column (same for ticket-line inserts on "add line"). Removing that one needs a
+hand-written insert of the money rows, which was not worth the risk here.
+
+What changed (all invariants kept: RLS through the scoped client, immutable money rows, StockMovement-only stock, the
+idempotency keys, the PERF-07 number as the check-in's last statement, audit rows):
+
+- **The read-only guard's billing read joined the auth batch** (`sessionWithMemberships(..., { withBilling })`, only on
+  routes the guard checks): it no longer opens a transaction of its own. The shop context is set to the session's
+  active shop only when the user is an ACTIVE member there (isolation test in `isolation-perf01.test.ts`); otherwise
+  the guard reads as before.
+- **Ticket detail in one statement** (`apps/api/src/repair/detail-bundle.ts`, was 17): ticket, lines and latest quote
+  revision as `row_to_json` (turned back into Prisma rows by `fromJsonRow` in `@repairos/db`), plus the customer,
+  phones, device and its stats, statuses, user names, signatures, deposits, invoice, credit notes, warranty lines and
+  on-hand. Every response of a ticket write uses it.
+- **Invoice detail in one statement** (`apps/api/src/sales/invoice-bundle.ts`, was about 23), and **the cart reads in
+  one** (`cart-bundle.ts`, was 9 to 13: tickets, lines, statuses, deposits, approved revisions, accessories, devices,
+  technicians, products, services, stock, the inventory setting, the customer).
+- **Lock and read in one statement** where a row was locked and then re-read: the ticket (`lockTicketRow`), the statuses
+  a status change takes (`lockStatusRows`), the INITIAL status at check-in (`lockInitialStatus`) and the register
+  session (`requireOpenSession`). Under READ COMMITTED a row lock that waited returns the row as committed by the
+  previous holder, so the values are the ones the separate read saw.
+- **No repeated lookups:** check-in uses the intake-signature mode loadShopInfo already read, writes the quote total on
+  the insert when there are no lines (no aggregate + update), and the customer counters skip re-locking a customer the
+  transaction already holds.
+- `perf11-equivalence.test.ts` compares the new ticket and invoice details with the Sprint 7 implementation
+  (`perf11-reference.ts`) for all four roles across sold, refunded, collected, warranty, collection-only and voided
+  states: same DTOs, same JSON key order.
+
+Not measured here: the effect on Baseline p95 (checkout was 424 ms against 400 ms). The next DevOps run should show it.
+
+**PERF-12 (harness):** checkout now collects the ticket it sells, and the technician journey ends with "collect and
+close" (up to 3 front desk check-ins of its shop go Ready for pickup → Collected; 2 requests each, about 1.6 a journey
+on average, so its request estimate is 9.2). New counters `tickets_opened` / `tickets_closed`. Smoke-tested only: 90 s at
+5 req/s against one local API on a private database (3 shops), 432 of 432 checks passed, 0 server errors, no unexpected
+4xx; both close paths worked (16 tickets collected at checkout, 4 by the technician step). A 90 s run is too short to
+show the queues level off (52 opened, 20 closed: each VU's queue only drains when that VU later runs a technician journey
+for the same shop); a Soak will.
+
 ## Run 2: 2026-12-26, after PERF-01/PERF-02 (DevOps, local Docker)
 
 **Verdict: Baseline FAIL on the Run 1 configuration, PASS on all but one budget after a pool-size fix; Peak, Public

@@ -1,4 +1,5 @@
-import type { MembershipStatus, PrismaClient, Role } from '@prisma/client';
+import { Prisma, type MembershipStatus, type PrismaClient, type Role } from '@prisma/client';
+import { type BillingSnapshotDbRow, type BillingSnapshotRow, billingSnapshotSql, toBillingSnapshot } from './billing';
 
 /** The session row fields the API's auth guard needs. */
 export interface SessionAuthSession {
@@ -31,6 +32,11 @@ export interface SessionAuth {
   user: SessionAuthUser;
   /** Every membership of the user (any status), oldest first: what `membershipsOf` returns. */
   memberships: SessionAuthMembership[];
+  /**
+   * PERF-11: with `withBilling`, the billing snapshot of the session's active shop when the user is an ACTIVE member
+   * there (else null). Read in the same batch transaction under RLS (`app.shop_id` = that shop).
+   */
+  billing?: BillingSnapshotRow | null;
 }
 
 interface SessionUserRow extends SessionAuthSession {
@@ -55,8 +61,8 @@ interface SessionUserRow extends SessionAuthSession {
  *
  * `token` must already be verified (the signed cookie); this function does not check expiry (the caller does).
  */
-export async function sessionWithMemberships(base: PrismaClient, token: string): Promise<SessionAuth | null> {
-  const [rows, memberships] = await base.$transaction([
+export async function sessionWithMemberships(base: PrismaClient, token: string, opts: { withBilling?: boolean } = {}): Promise<SessionAuth | null> {
+  const queries: Prisma.PrismaPromise<unknown>[] = [
     base.$queryRaw<(SessionUserRow & { _shop: string; _user: string })[]>`
       SELECT s."id", s."userId", s."expiresAt", s."createdAt", s."updatedAt", s."activeShopId",
              u."name", u."email", u."emailVerified", u."twoFactorEnabled",
@@ -69,7 +75,27 @@ export async function sessionWithMemberships(base: PrismaClient, token: string):
         FROM "memberships" m
        WHERE m."userId" = app_current_user_id()
        ORDER BY m."createdAt" ASC, m."id" ASC`,
-  ]);
+  ];
+  if (opts.withBilling) {
+    // PERF-11 (the read-only guard's billing read without a transaction of its own): the shop context is set only to
+    // the session's active shop, and only when this session's user (app.user_id, from the session row above) is an
+    // ACTIVE member there, exactly the shop the guard then resolves. Otherwise it stays '' and the snapshot is empty
+    // (the guard falls back to its own read). Separate statements, so RLS sees the context of the one before.
+    queries.push(
+      base.$queryRaw`
+        SELECT set_config('app.shop_id', COALESCE((
+          SELECT m."shopId" FROM "sessions" s
+            JOIN "memberships" m ON m."userId" = s."userId" AND m."shopId" = s."activeShopId"
+           WHERE s."token" = ${token} AND m."userId" = app_current_user_id() AND m."status" = 'ACTIVE'), ''), true) AS "_shop"`,
+      base.$queryRaw<BillingSnapshotDbRow[]>(billingSnapshotSql(Prisma.sql`app_current_shop_id()`)),
+    );
+  }
+  const [rows, memberships, , billingRows] = (await base.$transaction(queries)) as [
+    (SessionUserRow & { _shop: string; _user: string })[],
+    SessionAuthMembership[],
+    unknown,
+    BillingSnapshotDbRow[] | undefined,
+  ];
   const row = rows[0];
   if (!row) return null;
   return {
@@ -83,5 +109,6 @@ export async function sessionWithMemberships(base: PrismaClient, token: string):
     },
     user: { id: row.userId, name: row.name, email: row.email, emailVerified: row.emailVerified, twoFactorEnabled: row.twoFactorEnabled },
     memberships,
+    ...(opts.withBilling ? { billing: toBillingSnapshot(billingRows?.[0]) } : {}),
   };
 }

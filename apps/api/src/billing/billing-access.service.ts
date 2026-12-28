@@ -39,9 +39,15 @@ export class BillingAccessService {
     return this.prisma.forShop({ shopId, userId }).tx(async (tx) => (await this.inTx(tx, shopId, { now })).access);
   }
 
-  /** Per request: computed once and kept on the request (the guard and the handler share it). */
+  /**
+   * Per request: computed once and kept on the request (the guard and the handler share it). PERF-11: from the
+   * snapshot the AuthGuard read in its batch transaction when that was this shop's, else one scoped read.
+   */
   async forRequest(req: AuthedRequest & { billingAccess?: BillingAccess }, shopId: string, userId: string | null): Promise<BillingAccess> {
-    if (!req.billingAccess) req.billingAccess = await this.forShop(shopId, userId);
+    if (!req.billingAccess) {
+      const pre = req.billingSnapshot;
+      req.billingAccess = pre && pre.shopId === shopId ? this.fromSnapshot(pre) : await this.forShop(shopId, userId);
+    }
     return req.billingAccess;
   }
 }

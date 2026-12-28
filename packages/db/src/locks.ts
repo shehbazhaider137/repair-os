@@ -14,8 +14,10 @@
  * read again: if it changed in between, `TxRetryError` reruns the transaction (PrismaService.forShop).
  *
  * Every helper is its own statement, so under READ COMMITTED the next statement sees what the previous holder of the
- * lock committed.
+ * lock committed. The `…Row(s)` helpers (PERF-11) also return the locked rows themselves, as they were committed.
  */
+import type { Ticket, TicketStatus } from '@prisma/client';
+import { fromJsonRow } from './json-row';
 import type { ScopedTx } from './tenant';
 
 const sortedIds = (ids: Iterable<string | null | undefined>): string[] =>
@@ -34,6 +36,28 @@ export async function lockStatuses(tx: ScopedTx, statusIds: Iterable<string | nu
       SELECT "id" FROM "ticket_statuses" WHERE "id" = ANY(${ids}::text[]) AND "shopId" = app_current_shop_id()
       ORDER BY "id" COLLATE "C" FOR SHARE`;
   }
+}
+
+/**
+ * Level 2 FOR SHARE, returning the locked rows (PERF-11: the lock and the read in one statement). Under READ COMMITTED
+ * a row lock that waited returns the row as the transaction that held it committed it, so the rows are the committed
+ * ones, as a read after the lock would see them. Missing ids are absent from the result.
+ */
+export async function lockStatusRows(tx: ScopedTx, statusIds: Iterable<string | null | undefined>): Promise<TicketStatus[]> {
+  const ids = sortedIds(statusIds);
+  if (ids.length === 0) return [];
+  const rows = await tx.$queryRaw<{ row: Record<string, unknown> }[]>`
+    SELECT row_to_json(s) AS "row" FROM "ticket_statuses" s WHERE s."id" = ANY(${ids}::text[]) AND s."shopId" = app_current_shop_id()
+    ORDER BY s."id" COLLATE "C" FOR SHARE`;
+  return rows.map((r) => fromJsonRow<TicketStatus>('TicketStatus', r.row));
+}
+
+/** Level 2 FOR SHARE on the shop's INITIAL status, returning it (null when the shop has none): check-in. */
+export async function lockInitialStatus(tx: ScopedTx): Promise<TicketStatus | null> {
+  const rows = await tx.$queryRaw<{ row: Record<string, unknown> }[]>`
+    SELECT row_to_json(s) AS "row" FROM "ticket_statuses" s WHERE s."systemRole" = 'INITIAL' AND s."shopId" = app_current_shop_id()
+    ORDER BY s."id" COLLATE "C" LIMIT 1 FOR SHARE`;
+  return rows[0] ? fromJsonRow<TicketStatus>('TicketStatus', rows[0].row) : null;
 }
 
 /** Level 3. */
@@ -61,6 +85,13 @@ export async function lockTickets(tx: ScopedTx, ticketIds: Iterable<string | nul
       SELECT "id" FROM "tickets" WHERE "id" = ANY(${ids}::text[]) AND "shopId" = app_current_shop_id()
       ORDER BY "id" COLLATE "C" FOR SHARE`;
   }
+}
+
+/** Level 4 FOR NO KEY UPDATE on one ticket, returning the locked row (null = not in this shop); see `lockStatusRows`. */
+export async function lockTicketRow(tx: ScopedTx, ticketId: string): Promise<Ticket | null> {
+  const rows = await tx.$queryRaw<{ row: Record<string, unknown> }[]>`
+    SELECT row_to_json(t) AS "row" FROM "tickets" t WHERE t."id" = ${ticketId} AND t."shopId" = app_current_shop_id() FOR NO KEY UPDATE`;
+  return rows[0] ? fromJsonRow<Ticket>('Ticket', rows[0].row) : null;
 }
 
 /**

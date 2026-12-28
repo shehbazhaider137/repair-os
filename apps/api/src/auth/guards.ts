@@ -2,10 +2,12 @@ import { type CanActivate, type ExecutionContext, Inject, Injectable } from '@ne
 import { Reflector } from '@nestjs/core';
 import { API_ERROR_MESSAGES, hasPermission, type Permission, SHOP_ID_HEADER } from '@repairos/contracts';
 import { fromNodeHeaders } from 'better-auth/node';
+import type { BillingSnapshotRow } from '@repairos/db';
 import type { Response } from 'express';
 import { ApiException, apiError, forbidden } from '../common/errors';
 import { type MembershipRef, PrismaService } from '../prisma/prisma.service';
 import { AUTH, type Auth } from './auth';
+import { readOnlyCheckApplies } from '../billing/read-only.guard';
 import { fastSession } from './session-fast-path';
 import {
   type AuthContext,
@@ -75,7 +77,8 @@ export class AuthGuard implements CanActivate {
     if (isPublic && !optional) return true;
 
     const req = ctx.switchToHttp().getRequest<AuthedRequest>();
-    const found = await this.lookup(req, ctx);
+    // PERF-11: a write the ReadOnlyGuard will check also reads the billing snapshot in the auth batch transaction.
+    const found = await this.lookup(req, ctx, readOnlyCheckApplies(this.reflector, targets, req.method));
     if (!found) {
       if (isPublic) return true;
       throw new ApiException(401, 'UNAUTHENTICATED', 'Sign in required');
@@ -99,6 +102,7 @@ export class AuthGuard implements CanActivate {
       accessRemovedShopId: resolved.accessRemovedShopId,
     };
     req.auth = auth;
+    if (found.billing && resolved.activeShop && found.billing.shopId === resolved.activeShop.shopId) req.billingSnapshot = found.billing;
     return true;
   }
 
@@ -108,8 +112,8 @@ export class AuthGuard implements CanActivate {
    * before (it may refresh the session or clear a stale cookie: those Set-Cookie headers are passed on), then the
    * memberships are read in their own transaction.
    */
-  private async lookup(req: AuthedRequest, ctx: ExecutionContext): Promise<GuardSession | null> {
-    const fast = await fastSession(this.auth, this.prisma.base, req.headers);
+  private async lookup(req: AuthedRequest, ctx: ExecutionContext, withBilling: boolean): Promise<GuardSession | null> {
+    const fast = await fastSession(this.auth, this.prisma.base, req.headers, Date.now(), { withBilling });
     if (fast) return fast;
     const { headers, response: result } = await this.auth.api.getSession({
       headers: fromNodeHeaders(req.headers),
@@ -135,6 +139,8 @@ export class AuthGuard implements CanActivate {
 
 interface GuardSession {
   session: { id: string; createdAt: Date; activeShopId: string | null };
+  /** PERF-11: fast path only (Better Auth's path leaves it to the ReadOnlyGuard's own read). */
+  billing?: BillingSnapshotRow | null;
   user: { id: string; name: string; email: string; emailVerified: boolean; twoFactorEnabled: boolean };
   memberships: readonly MembershipRef[];
 }

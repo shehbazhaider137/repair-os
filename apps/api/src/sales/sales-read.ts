@@ -39,9 +39,11 @@ import {
   partWarrantyDays,
   type PartChargeMode,
 } from '@repairos/contracts';
-import type { Invoice, InvoiceLine, Payment, ScopedTx, Ticket } from '@repairos/db';
+import { fromJsonRow, fromJsonRows, type Invoice, type InvoiceLine, type Payment, type Refund, type ScopedTx, type Ticket } from '@repairos/db';
 import { notFound } from '../common/errors';
+import { userRefOf } from '../repair/detail-bundle';
 import { userRefs } from '../repair/read';
+import { invoiceBundle } from './invoice-bundle';
 import { firstName, localDateOf } from './money';
 
 type Viewer = { userId: string; role: Role | null };
@@ -75,6 +77,16 @@ export async function sessionInfos(tx: ScopedTx, ids: Iterable<string>): Promise
 /** Payment rows → DTOs (oldest first). `voidedInvoiceIds`: payments of those invoices are shown struck through. */
 export async function paymentDtos(tx: ScopedTx, rows: readonly Payment[], voidedInvoiceIds: ReadonlySet<string> = new Set()): Promise<PaymentDto[]> {
   const [names, sessions] = await Promise.all([firstNames(tx, rows.map((r) => r.createdByUserId)), sessionInfos(tx, rows.map((r) => r.sessionId))]);
+  return paymentDtosOf(rows, names, sessions, voidedInvoiceIds);
+}
+
+/** `paymentDtos` without the reads: first names and sessions by id. */
+export function paymentDtosOf(
+  rows: readonly Payment[],
+  names: ReadonlyMap<string, string>,
+  sessions: ReadonlyMap<string, SessionInfo>,
+  voidedInvoiceIds: ReadonlySet<string> = new Set(),
+): PaymentDto[] {
   return [...rows]
     .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1))
     .map((p) => {
@@ -105,8 +117,16 @@ export async function paymentDtos(tx: ScopedTx, rows: readonly Payment[], voided
 
 /** DEPOSIT payments → summaries (tender fields null without `pos.sell`, story §0). */
 export async function depositSummaries(tx: ScopedTx, rows: readonly Payment[], canSell: boolean): Promise<DepositSummary[]> {
+  const names = await firstNames(tx, rows.filter((p) => p.kind === 'DEPOSIT').map((d) => d.createdByUserId));
+  return depositSummaryDtos(rows, names, canSell);
+}
+
+/** The payment fields a deposit summary needs. */
+export type DepositRow = Pick<Payment, 'id' | 'kind' | 'createdAt' | 'businessDate' | 'amountMinor' | 'method' | 'methodLabel' | 'cardLast4' | 'createdByUserId'>;
+
+/** `depositSummaries` without the reads: `names` = first name by user id (`firstNames`). */
+export function depositSummaryDtos(rows: readonly DepositRow[], names: ReadonlyMap<string, string>, canSell: boolean): DepositSummary[] {
   const deposits = rows.filter((p) => p.kind === 'DEPOSIT').sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const names = await firstNames(tx, deposits.map((d) => d.createdByUserId));
   return deposits.map((d) => ({
     paymentId: d.id,
     at: iso(d.createdAt),
@@ -254,6 +274,7 @@ export async function loadInvoice(tx: ScopedTx, id: string): Promise<Invoice> {
   return i;
 }
 
+/** PERF-11: one statement (`invoiceBundle`); was about 23. */
 export async function invoiceDetail(
   tx: ScopedTx,
   viewer: Viewer,
@@ -261,31 +282,21 @@ export async function invoiceDetail(
   shop: { prefix: string; timezone: string },
   now = new Date(),
 ): Promise<InvoiceDetail> {
-  const inv = await loadInvoice(tx, id);
-  const [lines, payments, refunds, movements, messages, customer] = await Promise.all([
-    tx.invoiceLine.findMany({ where: { invoiceId: id }, orderBy: { position: 'asc' } }),
-    tx.payment.findMany({ where: { invoiceId: id }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
-    tx.refund.findMany({ where: { invoiceId: id }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
-    tx.stockMovement.findMany({ where: { invoiceId: id }, orderBy: { seq: 'asc' } }),
-    tx.message.findMany({ where: { invoiceId: id }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, to: true, status: true, createdAt: true } }),
-    inv.customerId ? tx.customer.findFirst({ where: { id: inv.customerId }, select: { erasedAt: true } }) : null,
-  ]);
-  const [list] = await invoiceListItems(tx, [inv], shop.prefix);
-  const ticketIds = list!.tickets.map((t) => t.id);
-  const [tickets, sessions, names, refunded, products] = await Promise.all([
-    ticketIds.length
-      ? tx.ticket.findMany({ where: { id: { in: ticketIds } }, select: { id: true, number: true, closedAt: true, statusId: true, device: { select: { brand: true, model: true } } } })
-      : [],
-    sessionInfos(tx, [inv.sessionId]),
-    firstNames(tx, [inv.voidedByUserId, ...refunds.map((r) => r.createdByUserId)]),
-    refundedByLine(tx, lines.map((l) => l.id)),
-    movements.length ? tx.product.findMany({ where: { id: { in: [...new Set(movements.map((m) => m.productId))] } }, select: { id: true, name: true } }) : [],
-  ]);
-  const collected = new Set(
-    (await tx.ticketStatus.findMany({ where: { systemRole: 'COLLECTED' }, select: { id: true } })).map((s) => s.id),
+  const b = await invoiceBundle(tx, id);
+  const inv = fromJsonRow<Invoice>('Invoice', b.invoice);
+  const lines = fromJsonRows<InvoiceLine>('InvoiceLine', b.lines);
+  const payments = fromJsonRows<Payment>('Payment', b.payments);
+  const refunds = fromJsonRows<Refund>('Refund', b.refunds);
+  const names = new Map(b.users.map((u) => [u.userId, firstName(userRefOf(u.userId, u).name)]));
+  const sessions = new Map<string, SessionInfo>(
+    b.sessions.map((s) => [s.id, { id: s.id, number: s.number, registerId: s.registerId, registerName: s.registerName ?? '', status: s.status as 'OPEN' | 'CLOSED' }]),
   );
-  const ticketBy = new Map(tickets.map((t) => [t.id, t]));
-  const productName = new Map(products.map((p) => [p.id, p.name]));
+  const refunded = new Map<string, { quantity: number; netMinor: number; taxMinor: number; totalMinor: number }[]>();
+  for (const r of b.refundLines) refunded.set(r.invoiceLineId, [...(refunded.get(r.invoiceLineId) ?? []), { quantity: r.quantity, netMinor: r.netMinor, taxMinor: r.taxMinor, totalMinor: r.totalMinor }]);
+  // invoiceTickets: the lines' tickets in line order, each once.
+  const ticketIds: string[] = [];
+  for (const l of lines) if (l.ticketId && !ticketIds.includes(l.ticketId)) ticketIds.push(l.ticketId);
+  const ticketBy = new Map(b.tickets.map((t) => [t.id, t]));
   const refundNo = new Map(refunds.map((r) => [r.id, r.numberDisplay]));
   const voided = inv.voidedAt !== null;
   const today = businessDate(now, shop.timezone);
@@ -297,23 +308,37 @@ export async function invoiceDetail(
   const until = voided ? null : voidAvailableUntil(inv.issuedAt, { canRefund, isCreator });
   const lineDtos = invoiceLineDtos(lines, refunded, { today, voided, canViewCost: hasPermission(viewer.role, 'inventory.view_cost') });
   const totals = computeTicketTotals(lines.map((l) => ({ ...l, taxClass: l.taxClass as TaxClass })));
-  const depositRows = ticketIds.length ? await tx.payment.findMany({ where: { ticketId: { in: ticketIds }, kind: 'DEPOSIT', createdAt: { lte: inv.issuedAt } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : [];
+  const depositRows = ticketIds.length ? fromJsonRows<Payment>('Payment', b.deposits) : [];
   const creditable = lineDtos.reduce((s, l) => s + Math.max(0, l.totalMinor - l.refundedMinor), 0);
   const restockable = lineDtos.some((l) => l.productId && l.refundedQuantity < l.quantity);
+  const createdByName = names.get(inv.createdByUserId) ?? 'Staff';
   return {
-    ...list!,
-    billTo: billToOf(inv, customer?.erasedAt != null),
-    note: inv.note,
-    pricesIncludeTax: inv.pricesIncludeTax,
+    id: inv.id,
+    number: inv.number,
+    numberDisplay: inv.numberDisplay,
+    issuedAt: iso(inv.issuedAt),
+    businessDate: localDateOf(inv.businessDate),
+    billToName: inv.billToName,
+    customerId: inv.customerId,
     tickets: ticketIds.map((tid) => {
       const t = ticketBy.get(tid);
       return {
         id: tid,
         numberLabel: formatTicketNumber(shop.prefix, t?.number ?? 0),
-        deviceLabel: t ? deviceLabel(t.device) : '',
-        collectedAt: t?.closedAt && collected.has(t.statusId) ? iso(t.closedAt) : null,
+        deviceLabel: t ? deviceLabel({ brand: t.brand ?? '', model: t.model ?? '' }) : '',
+        collectedAt: t?.closedAt && t.collected ? t.closedAt : null,
       };
     }),
+    currency: inv.currency as CurrencyCode,
+    totalMinor: inv.totalMinor,
+    paidMinor: inv.paidMinor,
+    balanceDueMinor: inv.balanceDueMinor,
+    status: inv.status as InvoiceStatus,
+    register: { id: inv.registerId, name: b.registerName ?? '' },
+    createdByName,
+    billTo: billToOf(inv, b.customerErased),
+    note: inv.note,
+    pricesIncludeTax: inv.pricesIncludeTax,
     lines: lineDtos,
     totals: {
       currency: inv.currency as CurrencyCode,
@@ -336,8 +361,8 @@ export async function invoiceDetail(
     orderDiscountReason: (inv.orderDiscountReason as PriceChangeReason | null) ?? null,
     unpaidReason: (inv.unpaidReason as UnpaidReason | null) ?? null,
     session: { id: inv.sessionId, number: session?.number ?? 0, status: session?.status ?? 'CLOSED' },
-    payments: await paymentDtos(tx, payments, voided ? new Set([inv.id]) : new Set()),
-    depositsApplied: inv.depositsAppliedMinor > 0 ? await depositSummaries(tx, depositRows, true) : [],
+    payments: paymentDtosOf(payments, names, sessions, voided ? new Set([inv.id]) : new Set()),
+    depositsApplied: inv.depositsAppliedMinor > 0 ? depositSummaryDtos(depositRows, names, true) : [],
     refunds: refunds.map((r) => ({
       id: r.id,
       numberDisplay: r.numberDisplay,
@@ -346,21 +371,21 @@ export async function invoiceDetail(
       createdAt: iso(r.createdAt),
       createdByName: names.get(r.createdByUserId) ?? 'Staff',
     })),
-    stockEffects: movements.map((m) => ({
+    stockEffects: b.movements.map((m) => ({
       productId: m.productId,
-      name: productName.get(m.productId) ?? '',
+      name: m.productName ?? '',
       quantity: m.quantity,
       kind: m.kind as 'SALE' | 'SALE_RETURN',
       creditNote: m.refundId ? (refundNo.get(m.refundId) ?? null) : null,
     })),
-    emails: messages.map((m) => ({ messageId: m.id, toMasked: m.to ? maskAddress(m.to) : '', status: m.status as MessageStatus, at: iso(m.createdAt) })),
+    emails: b.messages.map((m) => ({ messageId: m.id, toMasked: m.to ? maskAddress(m.to) : '', status: m.status as MessageStatus, at: m.createdAt })),
     void: voided ? { at: iso(inv.voidedAt!), byName: names.get(inv.voidedByUserId ?? '') ?? 'Staff', reason: inv.voidReason as VoidReason, note: inv.voidNote } : null,
     actions: {
-      void: { allowed: check.ok, reason: check.ok ? null : check.reason, until: until ? iso(until) : null, creatorName: list!.createdByName },
+      void: { allowed: check.ok, reason: check.ok ? null : check.reason, until: until ? iso(until) : null, creatorName: createdByName },
       refund: canRefund && !voided && (creditable > 0 || restockable),
       takePayment: hasPermission(viewer.role, 'pos.sell') && !voided && inv.balanceDueMinor > 0,
     },
-    version: await invoiceVersion(tx, inv),
+    version: payments.length + refunds.length + (voided ? 1 : 0),
   };
 }
 
@@ -436,18 +461,45 @@ export async function ticketPaymentSummary(tx: ScopedTx, t: Ticket, canSell: boo
   const [payments, invoice, refunds] = await Promise.all([
     tx.payment.findMany({ where: { ticketId: t.id, kind: { in: ['DEPOSIT', 'DEPOSIT_RETURN'] } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
     t.invoiceId ? tx.invoice.findFirst({ where: { id: t.invoiceId } }) : null,
-    tx.$queryRaw<{ id: string; numberDisplay: string | null; totalMinor: number; paidOutMinor: number; kind: string }[]>`
+    tx.$queryRaw<TicketRefundRow[]>`
       SELECT r."id", r."numberDisplay", r."totalMinor", r."paidOutMinor", r."kind" FROM "refunds" r
        WHERE r."shopId" = app_current_shop_id()
          AND (r."ticketId" = ${t.id}
               OR r."invoiceId" IN (SELECT l."invoiceId" FROM "invoice_lines" l WHERE l."shopId" = r."shopId" AND l."ticketId" = ${t.id}))
        ORDER BY r."createdAt", r."id"`,
   ]);
+  const names = await firstNames(tx, payments.filter((p) => p.kind === 'DEPOSIT').map((d) => d.createdByUserId));
+  return ticketPaymentSummaryOf(t, { payments, invoice, refunds, names }, canSell);
+}
+
+export interface TicketRefundRow {
+  id: string;
+  numberDisplay: string | null;
+  totalMinor: number;
+  paidOutMinor: number;
+  kind: string;
+}
+
+/**
+ * `ticketPaymentSummary` without the reads (PERF-11: the ticket detail loads them in one statement). `payments` = the
+ * ticket's DEPOSIT and DEPOSIT_RETURN rows, `refunds` = its credit notes (oldest first), `names` = depositors' first names.
+ */
+export function ticketPaymentSummaryOf(
+  t: Pick<Ticket, 'paymentState' | 'quoteTotalMinor' | 'statusCategory' | 'invoiceId' | 'currency'>,
+  data: {
+    payments: readonly DepositRow[];
+    invoice: Pick<Invoice, 'id' | 'numberDisplay' | 'status' | 'totalMinor' | 'paidMinor' | 'balanceDueMinor'> | null;
+    refunds: readonly TicketRefundRow[];
+    names: ReadonlyMap<string, string>;
+  },
+  canSell: boolean,
+): TicketPaymentSummary {
+  const { payments, invoice, refunds } = data;
   const net = payments.reduce((s, p) => s + p.amountMinor, 0);
   return {
     state: t.paymentState as TicketPaymentState,
     quoteTotalMinor: t.quoteTotalMinor,
-    deposits: await depositSummaries(tx, payments, canSell),
+    deposits: depositSummaryDtos(payments, data.names, canSell),
     depositNetMinor: Math.max(0, net),
     invoice: invoice
       ? {
@@ -466,9 +518,35 @@ export async function ticketPaymentSummary(tx: ScopedTx, t: Ticket, canSell: boo
 
 // ---------- Warranty (§9, E34, E36) ----------
 
+/** An invoice line of a ticket's warranty card (non-void invoices, newest first). */
+export interface WarrantyInvoiceLineRow {
+  id: string;
+  invoiceId: string;
+  parentLineId: string | null;
+  ticketItemId: string | null;
+  description: string;
+  totalMinor: number;
+  /** YYYY-MM-DD */
+  warrantyEndsOn: string | null;
+  numberDisplay: string;
+}
+
+/** A top-level ticket line for the collection-date warranty (E36), in position order. */
+export interface WarrantyItemRow {
+  id: string;
+  description: string;
+  totalMinor: number;
+  warrantyDays: number | null;
+  kind: string;
+  productId: string | null;
+  /** The product's warranty days; undefined when the line has no product or the product is not found. */
+  productWarrantyDays: number | null | undefined;
+}
+
 /**
  * A ticket's covered lines: the lines of its newest non-void invoice; for a ticket collected without an invoice
  * (pre-Sprint-5 or zero-total), its own lines from the collection date (E36). Otherwise none.
+ * PERF-11: explicit columns (no enum columns, so no `pg_type` lookups with `pgbouncer=true`).
  */
 export async function ticketWarrantyLines(
   tx: ScopedTx,
@@ -476,32 +554,16 @@ export async function ticketWarrantyLines(
   shop: { prefix: string; timezone: string },
   now = new Date(),
 ): Promise<WarrantyLine[]> {
-  const today = businessDate(now, shop.timezone);
-  const numberLabel = formatTicketNumber(shop.prefix, t.number);
-  const lines = await tx.$queryRaw<(InvoiceLine & { numberDisplay: string })[]>`
-    SELECT l.*, i."numberDisplay" FROM "invoice_lines" l JOIN "invoices" i ON i."shopId" = l."shopId" AND i."id" = l."invoiceId"
+  const lines = await tx.$queryRaw<(Omit<WarrantyInvoiceLineRow, 'warrantyEndsOn'> & { warrantyEndsOn: Date | null })[]>`
+    SELECT l."id", l."invoiceId", l."parentLineId", l."ticketItemId", l."description", l."totalMinor", l."warrantyEndsOn", i."numberDisplay"
+      FROM "invoice_lines" l JOIN "invoices" i ON i."shopId" = l."shopId" AND i."id" = l."invoiceId"
      WHERE l."shopId" = app_current_shop_id() AND l."ticketId" = ${t.id} AND i."voidedAt" IS NULL
      ORDER BY i."issuedAt" DESC, l."position"`;
   if (lines.length) {
-    const newest = lines[0]!.invoiceId;
-    const mine = lines.filter((l) => l.invoiceId === newest && !l.parentLineId);
+    const rows = lines.map((l) => ({ ...l, warrantyEndsOn: l.warrantyEndsOn ? localDateOf(l.warrantyEndsOn) : null }));
+    const mine = newestInvoiceLines(rows);
     const refunded = await refundedByLine(tx, mine.map((l) => l.id));
-    return mine.map((l) => {
-      const endsOn = l.warrantyEndsOn ? localDateOf(l.warrantyEndsOn) : null;
-      const w = warrantyStatus(endsOn, today, { refunded: (refunded.get(l.id) ?? []).length > 0 });
-      return {
-        invoiceLineId: l.id,
-        ticketItemId: l.ticketItemId,
-        invoiceNumberDisplay: l.numberDisplay,
-        ticketNumberLabel: numberLabel,
-        description: l.description,
-        priceMinor: l.totalMinor,
-        status: w.status,
-        endsOn,
-        daysLeft: w.daysLeft,
-        basedOnCollection: false,
-      };
-    });
+    return invoiceWarrantyLines(mine, new Set([...refunded].filter(([, r]) => r.length > 0).map(([id]) => id)), t, shop, now);
   }
   const collectedStatus = await tx.ticketStatus.findFirst({ where: { id: t.statusId, systemRole: 'COLLECTED' }, select: { id: true } });
   if (!collectedStatus || !t.closedAt) return [];
@@ -511,9 +573,63 @@ export async function ticketWarrantyLines(
   ]);
   const products = await tx.product.findMany({ where: { id: { in: items.map((i) => i.productId).filter((x): x is string => !!x) } }, select: { id: true, warrantyDays: true } });
   const productDays = new Map(products.map((p) => [p.id, p.warrantyDays]));
+  return collectionWarrantyLines(
+    items.map((i) => ({ ...i, productWarrantyDays: i.productId ? productDays.get(i.productId) : undefined })),
+    settings?.defaultProductWarrantyDays ?? 90,
+    { ...t, closedAt: t.closedAt },
+    shop,
+    now,
+  );
+}
+
+/** The lines of the newest invoice (the first row's), top-level only. */
+export function newestInvoiceLines<L extends Pick<WarrantyInvoiceLineRow, 'invoiceId' | 'parentLineId'>>(lines: readonly L[]): L[] {
+  if (lines.length === 0) return [];
+  const newest = lines[0]!.invoiceId;
+  return lines.filter((l) => l.invoiceId === newest && !l.parentLineId);
+}
+
+/** Warranty lines from invoice lines (`refunded` = ids of lines with any refund line). */
+export function invoiceWarrantyLines(
+  mine: readonly WarrantyInvoiceLineRow[],
+  refunded: ReadonlySet<string>,
+  t: Pick<Ticket, 'number'>,
+  shop: { prefix: string; timezone: string },
+  now: Date,
+): WarrantyLine[] {
+  const today = businessDate(now, shop.timezone);
+  const numberLabel = formatTicketNumber(shop.prefix, t.number);
+  return mine.map((l) => {
+    const endsOn = l.warrantyEndsOn;
+    const w = warrantyStatus(endsOn, today, { refunded: refunded.has(l.id) });
+    return {
+      invoiceLineId: l.id,
+      ticketItemId: l.ticketItemId,
+      invoiceNumberDisplay: l.numberDisplay,
+      ticketNumberLabel: numberLabel,
+      description: l.description,
+      priceMinor: l.totalMinor,
+      status: w.status,
+      endsOn,
+      daysLeft: w.daysLeft,
+      basedOnCollection: false,
+    };
+  });
+}
+
+/** Warranty lines from the collection date (E36): a COLLECTED ticket without invoice lines. */
+export function collectionWarrantyLines(
+  items: readonly WarrantyItemRow[],
+  defaultProductWarrantyDays: number,
+  t: Pick<Ticket, 'number'> & { closedAt: Date },
+  shop: { prefix: string; timezone: string },
+  now: Date,
+): WarrantyLine[] {
+  const today = businessDate(now, shop.timezone);
+  const numberLabel = formatTicketNumber(shop.prefix, t.number);
   const collectedOn = businessDate(t.closedAt, shop.timezone);
   return items.map((i) => {
-    const days = i.warrantyDays ?? (i.kind === 'PART' && i.productId ? partWarrantyDays(productDays.get(i.productId), settings?.defaultProductWarrantyDays ?? 90) : null);
+    const days = i.warrantyDays ?? (i.kind === 'PART' && i.productId ? partWarrantyDays(i.productWarrantyDays, defaultProductWarrantyDays) : null);
     const endsOn = warrantyEndsOn(collectedOn, days);
     const w = warrantyStatus(endsOn, today);
     return {
