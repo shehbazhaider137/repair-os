@@ -1,7 +1,7 @@
 /**
  * Sprint 7 §3 data import (real Postgres, app role + RLS, Redis previews, inline job transport):
  *  - customers + devices: template per market, auto-mapping, dry run (create / add device / fill / skip / merge /
- *    error), paged rows, dry-run CSV, background commit in 500-row chunks, resume, error CSV, never overwriting,
+ *    error), paged rows, dry-run CSV, background commit in 100-row chunks (PERF-10), resume, error CSV, never overwriting,
  *    fill-empty mode, consent provenance, passcode columns, Windows-1252 / BOM, formula escaping, size limits;
  *  - open tickets: status mapping (closed → skip), new numbers + externalRef search, no notifications, estimate line,
  *    deposit note + "Paid before RepairOS" method, already imported → skip;
@@ -15,11 +15,12 @@ import {
   type DataImportPreviewRowsResponse,
   type ImportBatchDetail,
   type ImportBatchListResponse,
+  IMPORT_COMMIT_CHUNK_ROWS,
   MeResponse,
   type SalesSettings,
   type TicketDetail,
 } from '@repairos/contracts';
-import { PrismaClient, tenantDb } from '@repairos/db';
+import { type ImportEmailMessage, ImportRunnerCore, Prisma, PrismaClient, tenantDb, withConnectionLimit } from '@repairos/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { setFlag } from '../src/account/support-actions';
 import { ImportRunner } from '../src/imports/import-runner';
@@ -267,6 +268,38 @@ describe('customer + device import (IM3)', () => {
     expect(b.undo.deletes).toEqual({ customers: 0, devices: 0, tickets: 0 });
   });
 
+  it('OBS-4: an Excel-mangled IMEI on a row without device type/brand/model is a warning; the customer imports', async () => {
+    const ph = phone();
+    const file = csv([
+      ['first_name', 'last_name', 'phone', 'device_type', 'brand', 'model', 'imei', 'colour'],
+      ['Skipped', 'Device', ph, '', '', '', '3.52E+14', ''],
+      ['Kept', 'Device', phone(), 'phone', 'Samsung', 'S22', '3.52E+14', ''],
+      ['Long', 'Colour', phone(), '', '', '', '', 'x'.repeat(200)],
+    ]);
+    const p = await preview(us.agent, 'customers', file);
+    expect(p.counts).toMatchObject({ create: 2, error: 1, importable: 2 });
+    const rows = (await us.agent.get(`/api/imports/previews/${p.previewId}/rows?show=all`).expect(200)).body as DataImportPreviewRowsResponse;
+    const [skipped, kept, long] = rows.rows;
+    expect(skipped).toMatchObject({ outcome: 'CREATE', addsDevice: false });
+    expect(skipped!.messages).toEqual([
+      expect.objectContaining({ field: 'imei', level: 'warning', code: 'IMEI_EXCEL' }),
+      expect.objectContaining({ field: null, level: 'warning', code: 'DEVICE_SKIPPED' }),
+    ]);
+    // With a device (brand + model), a bad IMEI still blocks the row, as before.
+    expect(kept).toMatchObject({ outcome: 'ERROR' });
+    expect(kept!.messages).toEqual([expect.objectContaining({ field: 'imei', level: 'error', code: 'IMEI_EXCEL' })]);
+    // Same rule for the device's other fields: a skipped device's too-long colour is only a warning.
+    expect(long).toMatchObject({ outcome: 'CREATE' });
+    expect(long!.messages.map((m) => [m.code, m.level])).toEqual([
+      ['TOO_LONG', 'warning'],
+      ['DEVICE_SKIPPED', 'warning'],
+    ]);
+    const b = await commitAndRun(us.agent, p.previewId);
+    expect(b).toMatchObject({ status: 'COMPLETED_WITH_ERRORS', createdCount: 2, errorCount: 1, warningCount: 2, devicesCreatedCount: 0 });
+    const customer = await adminDb.customer.findFirstOrThrow({ where: { importBatchId: b.id, firstName: 'Skipped' }, include: { devices: true } });
+    expect(customer.devices).toHaveLength(0);
+  });
+
   it('"Check again" re-runs the stored file with a new matching (new previewId, no upload)', async () => {
     const p = await preview(us.agent, 'customers', csv([['Name', 'Tel'], ['Mary Ann Smith', phone()]]));
     expect(p.mapping.map((m) => m.field)).toEqual(['full_name', 'phone']);
@@ -278,7 +311,7 @@ describe('customer + device import (IM3)', () => {
     expect(rows.rows[0]!.display.name).toBe('Mary Ann Smith');
   });
 
-  it('chunks of 500, resumable: a FAILED batch continues from the last committed chunk', async () => {
+  it('chunks of 100 (PERF-10), resumable: a FAILED batch continues from the last committed chunk', async () => {
     const rows = [['first_name', 'last_name', 'external_id'], ...Array.from({ length: 1100 }, (_, i) => [`Bulk${i}`, 'Row', `BULK-${i}`])];
     const p = await preview(us.agent, 'customers', csv(rows));
     expect(p.counts.create).toBe(1100);
@@ -288,7 +321,7 @@ describe('customer + device import (IM3)', () => {
     expect(await runner.run(job!.payload as ImportJob, { budgetMs: 0 })).toBe('requeued');
     transport.take();
     let b = (await us.agent.get(`/api/imports/${body.batchId}`).expect(200)).body as ImportBatchDetail;
-    expect(b).toMatchObject({ status: 'RUNNING', progressRows: 500 });
+    expect(b).toMatchObject({ status: 'RUNNING', progressRows: IMPORT_COMMIT_CHUNK_ROWS });
     await adminDb.importBatch.update({ where: { id: body.batchId }, data: { status: 'FAILED' } });
     expect((await us.agent.post(`/api/imports/${body.batchId}/undo`).expect(409)).body.code).toBe('IMPORT_UNDO_BLOCKED');
     b = (await us.agent.post(`/api/imports/${body.batchId}/resume`).expect(202)).body as ImportBatchDetail;
@@ -643,5 +676,66 @@ describe('read-only shops and tenant isolation', () => {
     expect(Number(r!.n)).toBeGreaterThanOrEqual(1);
     expect(await adminDb.importBatchRow.count({ where: { batchId: b.id } })).toBe(0);
     expect(await adminDb.importBatch.count({ where: { id: b.id } })).toBe(1);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------ PERF-10
+
+describe('PERF-10: the worker-side runner (ImportRunnerCore with its own 2-connection pool)', () => {
+  it('runs a batch in 100-row chunk transactions on its own pool: counts, payloads dropped, audit, one email; RLS per chunk', async () => {
+    const shop = await ownerWithShop(app, { country: 'US', shopName: 'Import worker pool' });
+    // What apps/worker builds: the app role (RLS) with IMPORT_DATABASE_POOL_SIZE connections (default 2).
+    const pool = new PrismaClient({ datasourceUrl: withConnectionLimit(process.env.APP_DATABASE_URL_TEST!, 2) });
+    const requeued: ImportJob[] = [];
+    const mails: { message: ImportEmailMessage; meta: { shopId: string; dedupeKey: string } }[] = [];
+    const chunks: string[] = [];
+    const core = new ImportRunnerCore({
+      prisma: pool,
+      requeue: async (job) => {
+        requeued.push(job);
+      },
+      sendEmail: async (message, meta) => {
+        mails.push({ message, meta });
+      },
+      appUrl: 'https://app.example.test',
+      logger: { warn: () => undefined, error: () => undefined, debug: (m) => chunks.push(m) },
+    });
+    try {
+      const rows = [['first_name', 'last_name', 'phone', 'device_type', 'brand', 'model'], ...Array.from({ length: 250 }, (_, i) => [`Pool${i}`, 'Row', phone(), 'phone', 'Apple', `iPhone ${i}`])];
+      const p = await preview(shop.agent, 'customers', csv(rows));
+      const { body } = await shop.agent.post(`/api/imports/previews/${p.previewId}/commit`).expect(202);
+      const [job] = transport.take().filter((j) => j.topic === 'repairos-import');
+      const payload = job!.payload as ImportJob;
+      // Another shop's context sees nothing (RLS): nothing runs, nothing changes.
+      expect(await core.run({ ...payload, shopId: us.shopId })).toBe('stopped');
+      expect((await adminDb.importBatch.findUniqueOrThrow({ where: { id: body.batchId } })).status).toBe('QUEUED');
+
+      // One chunk per delivery (budget 0): 100 rows, then it re-queues itself.
+      expect(await core.run(payload, { budgetMs: 0 })).toBe('requeued');
+      expect((await adminDb.importBatch.findUniqueOrThrow({ where: { id: body.batchId } })).progressRows).toBe(IMPORT_COMMIT_CHUNK_ROWS);
+      const results: string[] = [];
+      while (requeued.length) results.push(await core.run(requeued.shift()!, { budgetMs: 0 }));
+      expect(results).toEqual(['requeued', 'done']);
+      expect(chunks).toHaveLength(3);
+      expect(chunks[0]).toMatch(/chunk of 100 rows in \d+ ms/);
+      expect(chunks[2]).toMatch(/chunk of 50 rows/);
+
+      const b = (await shop.agent.get(`/api/imports/${body.batchId}`).expect(200)).body as ImportBatchDetail;
+      expect(b).toMatchObject({ status: 'COMPLETED', progressRows: 250, createdCount: 250, devicesCreatedCount: 250, errorCount: 0 });
+      expect(await adminDb.importBatchRow.count({ where: { batchId: b.id, appliedAt: null } })).toBe(0);
+      expect(await adminDb.importBatchRow.count({ where: { batchId: b.id, NOT: { payload: { equals: Prisma.DbNull } } } })).toBe(0);
+      const applied = await adminDb.importBatchRow.findFirstOrThrow({ where: { batchId: b.id, rowKey: 'r2' } });
+      expect(applied).toMatchObject({ outcome: 'CREATE', entityIds: expect.objectContaining({ customerCreated: true, deviceCreated: true }) });
+      const [audit] = await auditOf(adminDb, shop.shopId, 'customers.imported');
+      expect(audit).toMatchObject({ actorUserId: shop.userId, after: { batchId: b.id, rowCount: 250, created: 250, devices: 250 } });
+      expect(mails).toHaveLength(1);
+      expect(mails[0]).toMatchObject({ meta: { shopId: shop.shopId, dedupeKey: `import-done-${b.id}` }, message: { to: shop.email, subject: 'Your import is done: 250 customers' } });
+      expect(mails[0]!.message.text).toContain(`https://app.example.test/settings/imports/${b.id}`);
+      // A late duplicate delivery does nothing.
+      expect(await core.run(payload)).toBe('stopped');
+      expect(await adminDb.customer.count({ where: { importBatchId: b.id } })).toBe(250);
+    } finally {
+      await pool.$disconnect();
+    }
   });
 });

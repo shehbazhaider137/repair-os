@@ -38,4 +38,19 @@ describe('worker config (M2, D6, L5)', () => {
     expect(() => loadWorkerConfig({ NODE_ENV: 'development', DATABASE_POOL_SIZE: '0' })).toThrow(/DATABASE_POOL_SIZE/);
     expect(loadWorkerConfig({ NODE_ENV: 'development' }).databasePool).toBeNull();
   });
+
+  it('PERF-10: imports run here by default on their own pool (IMPORT_DATABASE_POOL_SIZE, default 2)', () => {
+    const base = { NODE_ENV: 'production', ...prodEmail, APP_DATABASE_URL: 'postgresql://a@b/c?sslmode=require', DATABASE_POOL_SIZE: '6' };
+    const cfg = loadWorkerConfig(base);
+    expect(cfg).toMatchObject({ importConsumer: 'worker', importConsumerWarning: null, importPoolSize: 2, importLogChunks: false });
+    expect(new URL(cfg.importDatabaseUrl!).searchParams.get('connection_limit')).toBe('2');
+    expect(new URL(cfg.importDatabaseUrl!).searchParams.get('sslmode')).toBe('require');
+    expect(new URL(cfg.appDatabaseUrl!).searchParams.get('connection_limit')).toBe('6');
+    expect(new URL(loadWorkerConfig({ ...base, IMPORT_DATABASE_POOL_SIZE: '3' }).importDatabaseUrl!).searchParams.get('connection_limit')).toBe('3');
+    expect(loadWorkerConfig({ ...base, IMPORT_CONSUMER: 'api' })).toMatchObject({ importConsumer: 'api', importDatabaseUrl: null });
+    expect(loadWorkerConfig({ ...base, IMPORT_WORKER: '0' })).toMatchObject({ importConsumer: 'none', importDatabaseUrl: null, importConsumerWarning: expect.stringContaining('deprecated') });
+    expect(loadWorkerConfig({ NODE_ENV: 'development' }).importDatabaseUrl).toBeNull();
+    expect(() => loadWorkerConfig({ ...base, IMPORT_DATABASE_POOL_SIZE: '50' })).toThrow(/IMPORT_DATABASE_POOL_SIZE/);
+    expect(loadWorkerConfig({ ...base, IMPORT_LOG_CHUNKS: '1' }).importLogChunks).toBe(true);
+  });
 });

@@ -292,7 +292,7 @@ the lock order below.
 
 ### Lock order
 
-Every Sprint 2 write takes its row locks in this order (helpers in `apps/api/src/repair/locks.ts`). A transaction may
+Every Sprint 2 write takes its row locks in this order (helpers in `packages/db/src/locks.ts`, re-exported by `apps/api/src/repair/locks.ts`). A transaction may
 skip levels, but never takes a lock of an earlier level after one of a later level; several rows of one level are
 locked in **one statement, sorted by id** (`ORDER BY "id" COLLATE "C"`).
 

@@ -1,3 +1,4 @@
+import { supportSafePath } from '@repairos/contracts';
 import { describe, expect, it } from 'vitest';
 import { redactSecrets, serializeReq, serializeRes } from './log-redact';
 
@@ -26,5 +27,42 @@ describe('redactSecrets: public tokens by shape (review H2)', () => {
     expect(serializeRes({ headers: { location: `http://localhost:3000/s/${TOKEN}#quote` } }).headers!.location).toBe('http://localhost:3000/s/[REDACTED]#quote');
     const req = serializeReq({ url: '/api/public/s/x', headers: { 'x-repairos-internal': 'secret', 'x-repairos-client-ip': '1.2.3.4', 'user-agent': 'ua' } });
     expect(req.headers).toEqual({ 'user-agent': 'ua' });
+  });
+});
+
+/**
+ * Sprint 8 (OBS-6): the page path of a support request (`supportSafePath`, contracts) must be at least as strict as
+ * the request log. Every token-bearing path that `redactSecrets` masks is also scrubbed in a support path, so a new
+ * prefix added to one list and not the other fails here.
+ */
+describe('supportSafePath scrubs every token path the logs redact (OBS-6)', () => {
+  const paths = [
+    `/s/${TOKEN}`,
+    `/u/${TOKEN}`,
+    `/invite/${TOKEN}`,
+    `/invite/${TOKEN}/accept`,
+    `/api/invites/${TOKEN}`,
+    `/api/invites/${TOKEN}/accept`,
+    `/api/auth/reset-password/${TOKEN}`,
+    `/api/public/s/${TOKEN}`,
+    `/api/public/s/${TOKEN}/quote/rev_1/decision`,
+    `/api/public/unsubscribe/${TOKEN}`,
+    `/api/webhooks/twilio/${TOKEN}/status`,
+    `https://shop.example/s/${TOKEN}`,
+    `/reset-password?token=${TOKEN}`,
+    `/invite/${TOKEN}?sig=${TOKEN}#x`,
+  ];
+  it.each(paths)('%s', (path) => {
+    expect(redactSecrets(path)).not.toContain(TOKEN);
+    const safe = supportSafePath(path);
+    expect(safe).not.toContain(TOKEN);
+    if (!path.includes('?')) expect(safe).toContain(':token');
+  });
+
+  it('ordinary app paths are kept as they are', () => {
+    for (const path of ['/tickets/tkt_1', '/customers/c_1/devices', '/settings/imports/b_1', '/reports/sales']) {
+      expect(redactSecrets(path)).toBe(path);
+      expect(supportSafePath(path)).toBe(path);
+    }
   });
 });

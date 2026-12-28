@@ -44,6 +44,24 @@ afterAll(async () => {
 
 const BUSY = API_ERROR_MESSAGES.SERVICE_UNAVAILABLE!;
 
+describe('PERF-10 import consumer', () => {
+  const dev = { NODE_ENV: 'development', BETTER_AUTH_SECRET: 'x'.repeat(40), APP_DATABASE_URL: 'postgresql://repairos_app:pw@localhost/db' };
+  it('the API consumes the BullMQ import queue only with IMPORT_CONSUMER=api (apps/worker is the default), never in tests', () => {
+    expect(loadConfig(dev).importWorker).toBe(false);
+    expect(loadConfig({ ...dev, IMPORT_CONSUMER: 'api' }).importWorker).toBe(true);
+    expect(loadConfig({ ...dev, IMPORT_CONSUMER: 'api', NODE_ENV: 'test' }).importWorker).toBe(false);
+    expect(loadConfig({ ...dev, IMPORT_CONSUMER: 'api', QUEUE_TRANSPORT: 'vercel' }).importWorker).toBe(false);
+    expect(() => loadConfig({ ...dev, IMPORT_CONSUMER: 'nobody' })).toThrow(/IMPORT_CONSUMER/);
+  });
+
+  it('legacy IMPORT_WORKER=1 still means "the API consumes", with a startup warning', () => {
+    const cfg = loadConfig({ ...dev, IMPORT_WORKER: '1' });
+    expect(cfg.importWorker).toBe(true);
+    expect(cfg.warnings).toContainEqual(expect.stringContaining('IMPORT_CONSUMER=api'));
+    expect(loadConfig({ ...dev, IMPORT_WORKER: '0' }).importWorker).toBe(false);
+  });
+});
+
 describe('PERF-06 pool size', () => {
   it('DATABASE_POOL_SIZE is validated at startup', () => {
     const env = { NODE_ENV: 'test', BETTER_AUTH_SECRET: 'x'.repeat(40), APP_DATABASE_URL: 'postgresql://repairos_app:pw@localhost/db' };

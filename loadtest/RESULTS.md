@@ -170,6 +170,15 @@ after), or retry it outside the request.
 **PERF-10 (S3): imports share the API process and run 500-row chunks as one long transaction.** One chunk stayed open
 for 95 s under load. *Suggestion:* run the import consumer in the worker (or a separate process) with its own small
 pool, and keep chunk transactions short (100 rows, or batched inserts).
+**Resolved (Sprint 8):** the runner moved to `packages/db/src/imports/runner.ts`. With `QUEUE_TRANSPORT=bullmq` (this
+harness: `lt-worker`) apps/worker consumes the `import` queue on its own pool (`IMPORT_DATABASE_POOL_SIZE`, default
+2); the API runs it only with `IMPORT_CONSUMER=api`. Chunks are 100 rows (`IMPORT_COMMIT_CHUNK_ROWS`) and each one
+marks its rows applied in one statement instead of one per row, with one customer-ID check per chunk and no duplicate
+device lookup for customers the chunk created. Local measurement (2,000 customers with phone, email, consent and a
+device, no other load, one chunk per delivery): the old runner took 4.0 s per 500-row chunk (max 4.3 s); the new one
+takes 2.8 s per 500 rows (about 2,000 statements), and **0.56 s per 100-row chunk (max 0.70 s, about 420 statements)**,
+with the same total time (11.3 s against 16.0 s before). Not re-run under the Peak profile yet: the next load-test run
+should confirm the longest import transaction (expect about a fifth of before) and the API p95 during `import`.
 
 **PERF-11 (S3): cost per request.** About 28 round trips, 19 statements and 2.5 transactions per request (mix
 average), and about 23 ms API CPU plus 12 ms Postgres CPU per request at Peak. Within the main-thread profile,

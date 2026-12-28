@@ -27,7 +27,8 @@
     "studio": "dotenv -e ../../.env -- prisma studio"
   },
   "dependencies": {
-    "@prisma/client": "6.19.3"
+    "@prisma/client": "6.19.3",
+    "@repairos/contracts": "workspace:*"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

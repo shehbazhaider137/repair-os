@@ -258,6 +258,7 @@ Matching and validation rules:
 - **Device:** `device_type` mapped to the shop's device types (phone, tablet, laptop, desktop, console, watch, other; unknown → `other` with a warning); brand/model free text (matched to the catalogue models when an exact name match exists).
 - **IMEI:** digits only after stripping spaces/dashes; 15 digits with a valid Luhn check digit; wrong length → Error; Luhn fails → Warning ("check digit doesn't match: kept as typed"). Excel scientific notation (`3.52E+14`) → Error "Excel shortened this number: format the column as text". An IMEI already on another customer's device → Warning (devices change hands), the device is still created.
 - **Missing IMEI and serial:** allowed (a device with brand + model only); a row with device columns but no type, brand or model → the device part is skipped with a warning.
+  - *Ruling (tech lead, Sprint 8, OBS-4):* when the device part is skipped, an invalid IMEI (e.g. `3.52E+14`) or another device-field error is a **warning** on that row, not an error; the customer still imports.
 - **Passcode columns** (detected by header: passcode, PIN, pattern, password): always **ignored**, the Match step says "Passcodes aren't imported. Ask the customer at the counter." (They are plaintext in the file; Sprint 2 stores them encrypted only from the intake form.)
 - Text cells are trimmed and limited to the Sprint 2 field lengths (longer → Error); CSV formula characters are stored as text and escaped in every export.
 
