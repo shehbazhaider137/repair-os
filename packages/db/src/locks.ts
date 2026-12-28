@@ -18,6 +18,7 @@
  */
 import type { Ticket, TicketStatus } from '@prisma/client';
 import { fromJsonRow } from './json-row';
+import { TxRetryError } from './retry';
 import type { ScopedTx } from './tenant';
 
 const sortedIds = (ids: Iterable<string | null | undefined>): string[] =>
@@ -52,12 +53,23 @@ export async function lockStatusRows(tx: ScopedTx, statusIds: Iterable<string | 
   return rows.map((r) => fromJsonRow<TicketStatus>('TicketStatus', r.row));
 }
 
-/** Level 2 FOR SHARE on the shop's INITIAL status, returning it (null when the shop has none): check-in. */
+/**
+ * Level 2 FOR SHARE on the shop's INITIAL status, returning it (null when the shop has none): check-in.
+ *
+ * When the lock waits for a transaction that moved the INITIAL role to another status, Postgres re-checks the WHERE on
+ * the committed row and returns nothing, although the shop does have an INITIAL status (the other one). That case is a
+ * `TxRetryError` (the transaction reruns and locks the new one), not "no INITIAL status": a second statement (a new
+ * READ COMMITTED snapshot) tells the two apart.
+ */
 export async function lockInitialStatus(tx: ScopedTx): Promise<TicketStatus | null> {
   const rows = await tx.$queryRaw<{ row: Record<string, unknown> }[]>`
     SELECT row_to_json(s) AS "row" FROM "ticket_statuses" s WHERE s."systemRole" = 'INITIAL' AND s."shopId" = app_current_shop_id()
     ORDER BY s."id" COLLATE "C" LIMIT 1 FOR SHARE`;
-  return rows[0] ? fromJsonRow<TicketStatus>('TicketStatus', rows[0].row) : null;
+  if (rows[0]) return fromJsonRow<TicketStatus>('TicketStatus', rows[0].row);
+  const [now] = await tx.$queryRaw<{ exists: boolean }[]>`
+    SELECT EXISTS (SELECT 1 FROM "ticket_statuses" s WHERE s."systemRole" = 'INITIAL' AND s."shopId" = app_current_shop_id()) AS "exists"`;
+  if (now?.exists) throw new TxRetryError('the INITIAL status changed while check-in waited for its lock');
+  return null;
 }
 
 /** Level 3. */

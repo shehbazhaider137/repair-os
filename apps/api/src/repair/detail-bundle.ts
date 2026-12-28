@@ -6,8 +6,11 @@
  *
  * Same filters and orders as the Prisma reads it replaces; every subquery is limited to the transaction's shop
  * (`t."shopId" = app_current_shop_id()` plus `x."shopId" = t."shopId"` on each table), and RLS applies to all of them.
- * Enum columns are read as text (`::text`, or inside JSON), so no `pg_type` lookups. Times inside JSON are formatted as
- * `toISOString()` does (the columns are TIMESTAMP(3) holding UTC); dates as YYYY-MM-DD.
+ * No `pg_type` lookups: a Postgres enum column selected as a top-level column is cast with `::text` (customer kind and
+ * channel, device type and lock type, membership status); inside JSON (`row_to_json`, `json_build_object`) enums are
+ * text already. Columns that are plain text in the schema (Prisma `String`, e.g. `inv."status"`, a status's
+ * `category`) need no cast and have none. Times inside JSON are formatted as `toISOString()` does (the columns are
+ * TIMESTAMP(3) holding UTC); dates as YYYY-MM-DD.
  */
 import type { UserRef } from '@repairos/contracts';
 import type { ScopedTx } from '@repairos/db';

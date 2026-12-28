@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadWorkerConfig } from './config';
+import { importConsumerNotice, loadWorkerConfig } from './config';
 
 const prodEmail = { RESEND_API_KEY: 're_x', EMAIL_FROM: 'RepairOS <no-reply@example.com>' };
 
@@ -52,5 +52,13 @@ describe('worker config (M2, D6, L5)', () => {
     expect(loadWorkerConfig({ NODE_ENV: 'development' }).importDatabaseUrl).toBeNull();
     expect(() => loadWorkerConfig({ ...base, IMPORT_DATABASE_POOL_SIZE: '50' })).toThrow(/IMPORT_DATABASE_POOL_SIZE/);
     expect(loadWorkerConfig({ ...base, IMPORT_LOG_CHUNKS: '1' }).importLogChunks).toBe(true);
+  });
+
+  it('Sprint 8 review: the "not consuming imports" startup line is a warn when the worker should consume but has no database', () => {
+    const base = { NODE_ENV: 'production', ...prodEmail, APP_DATABASE_URL: 'postgresql://a@b/c' };
+    expect(importConsumerNotice(loadWorkerConfig(base))).toBeNull();
+    expect(importConsumerNotice(loadWorkerConfig({ NODE_ENV: 'development' }))).toMatchObject({ level: 'warn', message: expect.stringContaining('APP_DATABASE_URL is not set') });
+    expect(importConsumerNotice(loadWorkerConfig({ ...base, IMPORT_CONSUMER: 'api' }))).toMatchObject({ level: 'info', message: expect.stringContaining('IMPORT_CONSUMER=api') });
+    expect(importConsumerNotice(loadWorkerConfig({ NODE_ENV: 'development', IMPORT_CONSUMER: 'none' }))?.level).toBe('info');
   });
 });

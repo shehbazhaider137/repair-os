@@ -183,10 +183,19 @@ export async function invoiceListItems(tx: ScopedTx, invoices: readonly Invoice[
   }));
 }
 
-/** `InvoiceDetail.version` / `RefundableResponse.version`: grows with every money row or void on the invoice. */
+/**
+ * `InvoiceDetail.version` / `RefundableResponse.version` (the refund's STALE_RECORD check): grows with every money row
+ * or void on the invoice. `payments` / `refunds` = the invoice's payment and refund row counts. The one definition:
+ * the invoice detail (rows in hand) and `invoiceVersion` (counts) both use it, so the two can never disagree.
+ */
+export function invoiceVersionOf(payments: number, refunds: number, voided: boolean): number {
+  return payments + refunds + (voided ? 1 : 0);
+}
+
+/** `invoiceVersionOf` from the database (GET /invoices/:id/refundable, POST /invoices/:id/refunds). */
 export async function invoiceVersion(tx: ScopedTx, invoice: Pick<Invoice, 'id' | 'voidedAt'>): Promise<number> {
   const [payments, refunds] = await Promise.all([tx.payment.count({ where: { invoiceId: invoice.id } }), tx.refund.count({ where: { invoiceId: invoice.id } })]);
-  return payments + refunds + (invoice.voidedAt ? 1 : 0);
+  return invoiceVersionOf(payments, refunds, invoice.voidedAt !== null);
 }
 
 export function billToOf(r: Pick<Invoice, 'billToName' | 'billToAddress' | 'billToEmail' | 'buyerTaxId' | 'customerId'>, erased: boolean): BillTo {
@@ -385,7 +394,7 @@ export async function invoiceDetail(
       refund: canRefund && !voided && (creditable > 0 || restockable),
       takePayment: hasPermission(viewer.role, 'pos.sell') && !voided && inv.balanceDueMinor > 0,
     },
-    version: payments.length + refunds.length + (voided ? 1 : 0),
+    version: invoiceVersionOf(payments.length, refunds.length, voided),
   };
 }
 

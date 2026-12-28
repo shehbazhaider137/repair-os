@@ -1,6 +1,8 @@
 /**
- * PERF-11 reference: the ticket detail and invoice detail exactly as they were before PERF-11 (Sprint 7, 8599fc7), built
- * from the per-table reads. `perf11-equivalence.test.ts` checks the one-statement versions return the same DTOs.
+ * PERF-11 reference: the ticket detail, invoice detail and cart (`buildSale`) exactly as they were before PERF-11 (Sprint 7,
+ * 8599fc7), built from the per-table reads. `perf11-equivalence.test.ts` checks the one-statement versions return the same
+ * DTOs. Every helper these call that changed on the Sprint 8 branch is the main-branch copy in ./perf11-main (verbatim);
+ * the rest (repair/read's statusMap, deviceDtos, userRefs, ...) did not change.
  */
 import {
   type AccessoryCode,
@@ -8,33 +10,17 @@ import {
   type ChecklistItemKey,
   type ChecklistResult,
   completeChecklist,
-  computeTicketTotals,
-  type CurrencyCode,
-  deviceLabel,
   type DeviceType,
   formatTicketNumber,
-  hasPermission,
-  type InvoiceDetail,
   type IssueCode,
   isOverdue,
-  maskAddress,
-  type MessageStatus,
-  type PriceChangeReason,
-  type RefundReason,
-  type Role,
   type SignatureContext,
   type StatusCategory,
-  type TaxClass,
   type TicketDetail,
-  type UnpaidReason,
-  voidAvailableUntil,
-  voidCheck,
-  type VoidReason,
-  businessDate,
 } from '@repairos/contracts';
 import type { ScopedTx } from '@repairos/db';
 import { notFound } from '../src/common/errors';
-import { type LineViewer, quoteSummary, ticketItems } from '../src/quotes/quote-read';
+import { type LineViewer, quoteSummary, ticketItems } from './perf11-main/quote-read';
 import {
   DEVICE_SELECT,
   deviceDtos,
@@ -48,22 +34,8 @@ import {
   toPhoneDto,
   userRefs,
 } from '../src/repair/read';
-import {
-  billToOf,
-  depositSummaries,
-  firstNames,
-  invoiceLineDtos,
-  invoiceListItems,
-  invoiceVersion,
-  loadInvoice,
-  paymentDtos,
-  refundedByLine,
-  sessionInfos,
-  ticketPaymentSummary,
-  ticketWarrantyLines,
-} from '../src/sales/sales-read';
+import { ticketPaymentSummary, ticketWarrantyLines } from './perf11-main/sales-read';
 
-type Viewer = { userId: string; role: Role | null };
 const iso = (d: Date) => d.toISOString();
 const isoOrNull = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 
@@ -225,114 +197,8 @@ async function detailExtras(tx: ScopedTx, t: { id: string; deviceId: string; cre
   };
 }
 
+/** The invoice detail as on main (8599fc7): the old `invoiceDetail`, with the old helpers it calls. */
+export { invoiceDetail as referenceInvoiceDetail } from './perf11-main/sales-read';
 
-export async function referenceInvoiceDetail(
-  tx: ScopedTx,
-  viewer: Viewer,
-  id: string,
-  shop: { prefix: string; timezone: string },
-  now = new Date(),
-): Promise<InvoiceDetail> {
-  const inv = await loadInvoice(tx, id);
-  const [lines, payments, refunds, movements, messages, customer] = await Promise.all([
-    tx.invoiceLine.findMany({ where: { invoiceId: id }, orderBy: { position: 'asc' } }),
-    tx.payment.findMany({ where: { invoiceId: id }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
-    tx.refund.findMany({ where: { invoiceId: id }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
-    tx.stockMovement.findMany({ where: { invoiceId: id }, orderBy: { seq: 'asc' } }),
-    tx.message.findMany({ where: { invoiceId: id }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, to: true, status: true, createdAt: true } }),
-    inv.customerId ? tx.customer.findFirst({ where: { id: inv.customerId }, select: { erasedAt: true } }) : null,
-  ]);
-  const [list] = await invoiceListItems(tx, [inv], shop.prefix);
-  const ticketIds = list!.tickets.map((t) => t.id);
-  const [tickets, sessions, names, refunded, products] = await Promise.all([
-    ticketIds.length
-      ? tx.ticket.findMany({ where: { id: { in: ticketIds } }, select: { id: true, number: true, closedAt: true, statusId: true, device: { select: { brand: true, model: true } } } })
-      : [],
-    sessionInfos(tx, [inv.sessionId]),
-    firstNames(tx, [inv.voidedByUserId, ...refunds.map((r) => r.createdByUserId)]),
-    refundedByLine(tx, lines.map((l) => l.id)),
-    movements.length ? tx.product.findMany({ where: { id: { in: [...new Set(movements.map((m) => m.productId))] } }, select: { id: true, name: true } }) : [],
-  ]);
-  const collected = new Set(
-    (await tx.ticketStatus.findMany({ where: { systemRole: 'COLLECTED' }, select: { id: true } })).map((s) => s.id),
-  );
-  const ticketBy = new Map(tickets.map((t) => [t.id, t]));
-  const productName = new Map(products.map((p) => [p.id, p.name]));
-  const refundNo = new Map(refunds.map((r) => [r.id, r.numberDisplay]));
-  const voided = inv.voidedAt !== null;
-  const today = businessDate(now, shop.timezone);
-  const canRefund = hasPermission(viewer.role, 'pos.refund');
-  const isCreator = inv.createdByUserId === viewer.userId;
-  const session = sessions.get(inv.sessionId);
-  const laterPayments = payments.some((p) => p.kind === 'SALE' && p.createdAt.getTime() > inv.issuedAt.getTime());
-  const check = voidCheck({ voided, sessionOpen: session?.status === 'OPEN', hasRefunds: refunds.length > 0, hasLaterPayments: laterPayments, canRefund, isCreator, issuedAt: inv.issuedAt, now });
-  const until = voided ? null : voidAvailableUntil(inv.issuedAt, { canRefund, isCreator });
-  const lineDtos = invoiceLineDtos(lines, refunded, { today, voided, canViewCost: hasPermission(viewer.role, 'inventory.view_cost') });
-  const totals = computeTicketTotals(lines.map((l) => ({ ...l, taxClass: l.taxClass as TaxClass })));
-  const depositRows = ticketIds.length ? await tx.payment.findMany({ where: { ticketId: { in: ticketIds }, kind: 'DEPOSIT', createdAt: { lte: inv.issuedAt } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : [];
-  const creditable = lineDtos.reduce((s, l) => s + Math.max(0, l.totalMinor - l.refundedMinor), 0);
-  const restockable = lineDtos.some((l) => l.productId && l.refundedQuantity < l.quantity);
-  return {
-    ...list!,
-    billTo: billToOf(inv, customer?.erasedAt != null),
-    note: inv.note,
-    pricesIncludeTax: inv.pricesIncludeTax,
-    tickets: ticketIds.map((tid) => {
-      const t = ticketBy.get(tid);
-      return {
-        id: tid,
-        numberLabel: formatTicketNumber(shop.prefix, t?.number ?? 0),
-        deviceLabel: t ? deviceLabel(t.device) : '',
-        collectedAt: t?.closedAt && collected.has(t.statusId) ? iso(t.closedAt) : null,
-      };
-    }),
-    lines: lineDtos,
-    totals: {
-      currency: inv.currency as CurrencyCode,
-      pricesIncludeTax: inv.pricesIncludeTax,
-      grossSubtotalMinor: inv.grossSubtotalMinor,
-      lineDiscountMinor: inv.lineDiscountMinor,
-      orderDiscountMinor: inv.orderDiscountMinor,
-      orderDiscountPercentBp: inv.orderDiscountPercentBp,
-      discountTotalMinor: inv.lineDiscountMinor + inv.orderDiscountMinor,
-      subtotalMinor: inv.subtotalMinor,
-      taxLines: totals.taxLines,
-      taxTotalMinor: inv.taxTotalMinor,
-      exemptNetMinor: inv.exemptNetMinor,
-      totalMinor: inv.totalMinor,
-      depositsAppliedMinor: inv.depositsAppliedMinor,
-    },
-    depositsAppliedMinor: inv.depositsAppliedMinor,
-    creditedMinor: inv.creditedMinor,
-    refundedMinor: inv.refundedMinor,
-    orderDiscountReason: (inv.orderDiscountReason as PriceChangeReason | null) ?? null,
-    unpaidReason: (inv.unpaidReason as UnpaidReason | null) ?? null,
-    session: { id: inv.sessionId, number: session?.number ?? 0, status: session?.status ?? 'CLOSED' },
-    payments: await paymentDtos(tx, payments, voided ? new Set([inv.id]) : new Set()),
-    depositsApplied: inv.depositsAppliedMinor > 0 ? await depositSummaries(tx, depositRows, true) : [],
-    refunds: refunds.map((r) => ({
-      id: r.id,
-      numberDisplay: r.numberDisplay,
-      totalMinor: r.totalMinor,
-      reason: r.reason as RefundReason,
-      createdAt: iso(r.createdAt),
-      createdByName: names.get(r.createdByUserId) ?? 'Staff',
-    })),
-    stockEffects: movements.map((m) => ({
-      productId: m.productId,
-      name: productName.get(m.productId) ?? '',
-      quantity: m.quantity,
-      kind: m.kind as 'SALE' | 'SALE_RETURN',
-      creditNote: m.refundId ? (refundNo.get(m.refundId) ?? null) : null,
-    })),
-    emails: messages.map((m) => ({ messageId: m.id, toMasked: m.to ? maskAddress(m.to) : '', status: m.status as MessageStatus, at: iso(m.createdAt) })),
-    void: voided ? { at: iso(inv.voidedAt!), byName: names.get(inv.voidedByUserId ?? '') ?? 'Staff', reason: inv.voidReason as VoidReason, note: inv.voidNote } : null,
-    actions: {
-      void: { allowed: check.ok, reason: check.ok ? null : check.reason, until: until ? iso(until) : null, creatorName: list!.createdByName },
-      refund: canRefund && !voided && (creditable > 0 || restockable),
-      takePayment: hasPermission(viewer.role, 'pos.sell') && !voided && inv.balanceDueMinor > 0,
-    },
-    version: await invoiceVersion(tx, inv),
-  };
-}
-
+/** The cart / checkout preview as on main (8599fc7): the old `buildSale`, with the old helpers it calls. */
+export { buildSale as referenceBuildSale } from './perf11-main/cart';

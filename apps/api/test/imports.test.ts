@@ -300,6 +300,23 @@ describe('customer + device import (IM3)', () => {
     expect(customer.devices).toHaveLength(0);
   });
 
+  it('OBS-4 review: a given but too-long brand is not a skipped device; the row is an error', async () => {
+    const file = csv([
+      ['first_name', 'last_name', 'phone', 'device_type', 'brand', 'model'],
+      ['Long', 'Brand', phone(), '', 'b'.repeat(300), ''],
+      // Blank-but-whitespace cells still count as empty: the device is skipped.
+      ['Blank', 'Brand', phone(), '  ', '   ', ' '],
+    ]);
+    const p = await preview(us.agent, 'customers', file);
+    expect(p.counts).toMatchObject({ create: 1, error: 1, importable: 1 });
+    const rows = (await us.agent.get(`/api/imports/previews/${p.previewId}/rows?show=all`).expect(200)).body as DataImportPreviewRowsResponse;
+    const [long, blank] = rows.rows;
+    expect(long).toMatchObject({ outcome: 'ERROR' });
+    expect(long!.messages).toEqual(expect.arrayContaining([expect.objectContaining({ field: 'device_brand', level: 'error', code: 'TOO_LONG' })]));
+    expect(long!.messages.map((m) => m.code)).not.toContain('DEVICE_SKIPPED');
+    expect(blank).toMatchObject({ outcome: 'CREATE', addsDevice: false });
+  });
+
   it('"Check again" re-runs the stored file with a new matching (new previewId, no upload)', async () => {
     const p = await preview(us.agent, 'customers', csv([['Name', 'Tel'], ['Mary Ann Smith', phone()]]));
     expect(p.mapping.map((m) => m.field)).toEqual(['full_name', 'phone']);

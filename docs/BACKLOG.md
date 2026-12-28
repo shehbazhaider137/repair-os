@@ -10,6 +10,13 @@ Auth rate limits use express-rate-limit's in-memory store, so each API instance 
 and counts reset on restart. Move to a Redis store (`rate-limit-redis`) when the API runs more than
 one instance (before the beta).
 
+### Drop the 3-argument `app_stale_import_batches` wrapper (Sprint 9)
+*Source: Sprint 8 review (nit 5).*
+Migration `20270108090000_stale_import_batches_compat` keeps `app_stale_import_batches(integer, integer, integer)`
+(calls the 4-argument version with `p_now` NULL) so a Sprint 7 API / worker still running during the Sprint 8 deploy
+does not fail its import sweeper. Once Sprint 8 is deployed everywhere, drop it in a Sprint 9 migration
+(`DROP FUNCTION app_stale_import_batches(integer, integer, integer)`) and its line in `apps/api/test/schema.test.ts`.
+
 ## Done in Sprint 6 (kept for context)
 
 - Billing ties extra shops to subscriptions (Sprint 0 API review, finding 15): `POST /api/shops` is allowed when the

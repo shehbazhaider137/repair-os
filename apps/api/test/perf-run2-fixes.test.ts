@@ -16,7 +16,7 @@ import { API_ERROR_MESSAGES, SERVICE_UNAVAILABLE_RETRY_AFTER_SECONDS, type Ticke
 import { Prisma, PrismaClient, provisionalTicketNumber, tenantDb } from '@repairos/db';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { dbOverloadKind, isDbOverloaded, toApiError } from '../src/common/api-error.filter';
-import { loadConfig } from '../src/config';
+import { IMPORT_NEEDS_WORKER_WARNING, loadConfig } from '../src/config';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { ReportsService } from '../src/reports/reports.service';
 import { sleep } from './concurrency';
@@ -59,6 +59,14 @@ describe('PERF-10 import consumer', () => {
     expect(cfg.importWorker).toBe(true);
     expect(cfg.warnings).toContainEqual(expect.stringContaining('IMPORT_CONSUMER=api'));
     expect(loadConfig({ ...dev, IMPORT_WORKER: '0' }).importWorker).toBe(false);
+  });
+
+  it('warns at startup that imports need apps/worker when the worker is the consumer (BullMQ only, not in tests)', () => {
+    expect(loadConfig(dev).warnings).toContain(IMPORT_NEEDS_WORKER_WARNING);
+    expect(loadConfig({ ...dev, IMPORT_CONSUMER: 'worker' }).warnings).toContain(IMPORT_NEEDS_WORKER_WARNING);
+    expect(loadConfig({ ...dev, IMPORT_CONSUMER: 'api' }).warnings).not.toContain(IMPORT_NEEDS_WORKER_WARNING);
+    expect(loadConfig({ ...dev, QUEUE_TRANSPORT: 'vercel', CRON_SECRET: 'c'.repeat(32) }).warnings).not.toContain(IMPORT_NEEDS_WORKER_WARNING);
+    expect(loadConfig({ ...dev, NODE_ENV: 'test' }).warnings).not.toContain(IMPORT_NEEDS_WORKER_WARNING);
   });
 });
 

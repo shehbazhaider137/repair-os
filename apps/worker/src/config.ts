@@ -76,3 +76,15 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
     importLogChunks: env.IMPORT_LOG_CHUNKS?.trim() === '1',
   };
 }
+
+/**
+ * The startup line when this worker does not consume the import queue (null when it does). A warn when it should (the
+ * default IMPORT_CONSUMER=worker) but cannot, having no APP_DATABASE_URL: committed imports would stay queued.
+ */
+export function importConsumerNotice(c: Pick<WorkerConfig, 'importConsumer' | 'importDatabaseUrl'>): { level: 'info' | 'warn'; message: string } | null {
+  if (c.importDatabaseUrl) return null;
+  if (c.importConsumer === 'worker') {
+    return { level: 'warn', message: 'IMPORT_CONSUMER=worker but APP_DATABASE_URL is not set: this worker does not consume the import queue; committed imports stay queued' };
+  }
+  return { level: 'info', message: `import queue is not consumed by this worker (IMPORT_CONSUMER=${c.importConsumer})` };
+}
