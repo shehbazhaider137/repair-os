@@ -22,6 +22,7 @@ export * from './imports/runner';
 export * from './imports/consumer-env';
 export * from './tenant';
 export * from './tickets';
+export * from './json-row';
 
 /**
  * Creates a Prisma client. Pass the app-role URL (APP_DATABASE_URL) in the API so RLS applies;

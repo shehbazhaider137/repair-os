@@ -11,7 +11,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { MeResponse, TicketListResponse } from '@repairos/contracts';
-import { PrismaClient, sessionWithMemberships, tenantDb } from '@repairos/db';
+import { loadBillingSnapshot, PrismaClient, sessionWithMemberships, tenantDb } from '@repairos/db';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service';
@@ -58,6 +58,48 @@ afterAll(async () => {
   await appDb?.$disconnect();
   await adminDb?.$disconnect();
   await app?.close();
+});
+
+describe('PERF-11: billing snapshot in the auth batch (write routes)', () => {
+  const withBilling = (db: PrismaClient, token: string) => sessionWithMemberships(db, token, { withBilling: true });
+
+  it("reads only the session's active shop, and only for an ACTIVE member; nothing is left on the connection", async () => {
+    const { cookie, token } = await signIn(a.email);
+    await get('/api/me', cookie).expect(200); // the guard stores the active shop on the session
+    const found = await withBilling(appDb, token);
+    expect(found?.billing?.shopId).toBe(a.shopId);
+    const direct = await prisma.forShop({ shopId: a.shopId, userId: a.userId }).tx((tx) => loadBillingSnapshot(tx, a.shopId));
+    expect(found?.billing).toEqual(direct);
+    // Without the option nothing extra is read.
+    expect((await sessionWithMemberships(appDb, token))?.billing).toBeUndefined();
+
+    // The session pointed at a shop the user is not a member of: no snapshot (the guard then reads nothing either).
+    await adminDb.session.updateMany({ where: { token }, data: { activeShopId: b.shopId } });
+    expect((await withBilling(appDb, token))?.billing).toBeNull();
+    await adminDb.session.updateMany({ where: { token }, data: { activeShopId: a.shopId } });
+
+    // A DEACTIVATED membership gets no snapshot.
+    await adminDb.membership.updateMany({ where: { userId: a.userId, shopId: a.shopId }, data: { status: 'DEACTIVATED' } });
+    try {
+      expect((await withBilling(appDb, token))?.billing).toBeNull();
+    } finally {
+      await adminDb.membership.updateMany({ where: { userId: a.userId, shopId: a.shopId }, data: { status: 'ACTIVE' } });
+    }
+
+    const one = new PrismaClient({ datasourceUrl: `${process.env.APP_DATABASE_URL_TEST}${process.env.APP_DATABASE_URL_TEST!.includes('?') ? '&' : '?'}connection_limit=1` });
+    try {
+      expect((await withBilling(one, token))?.billing?.shopId).toBe(a.shopId);
+      const [ctx] = await one.$queryRaw<{ shop: string | null; user: string | null; n: number }[]>`
+        SELECT app_current_shop_id() AS "shop", app_current_user_id() AS "user", (SELECT count(*)::int FROM "shop_billing") AS "n"`;
+      expect(ctx).toEqual({ shop: null, user: null, n: 0 });
+    } finally {
+      await one.$disconnect();
+    }
+  });
+
+  it('an unknown token reads no snapshot', async () => {
+    expect(await withBilling(appDb, randomUUID())).toBeNull();
+  });
 });
 
 describe('auth fast path', () => {

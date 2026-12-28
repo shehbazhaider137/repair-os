@@ -17,6 +17,19 @@ export const AllowedWhenReadOnly = (action: ReadOnlyAllowedAction) => SetMetadat
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /**
+ * Whether the read-only check applies to this route and method (shop-scoped, non-GET, not allow-listed, not public).
+ * PERF-11: the AuthGuard uses the same rule to read the billing snapshot in its own batch transaction.
+ */
+export function readOnlyCheckApplies(reflector: Reflector, targets: Parameters<Reflector['getAllAndOverride']>[1], method: string): boolean {
+  if (reflector.getAllAndOverride<boolean>(IS_PUBLIC, targets)) return false;
+  if (SAFE_METHODS.has(method.toUpperCase())) return false;
+  const permission = reflector.getAllAndOverride<Permission | undefined>(PERMISSION, targets);
+  const shopScoped = !!permission || !!reflector.getAllAndOverride<boolean>(SHOP_SCOPED, targets);
+  if (!shopScoped) return false;
+  return !reflector.getAllAndOverride<ReadOnlyAllowedAction | undefined>(READ_ONLY_ACTION, targets);
+}
+
+/**
  * Global guard, after AuthGuard (req.auth) and PermissionGuard (active shop + permission). Applies only to
  * shop-scoped (@RequirePermission / @ShopScoped) non-GET routes: public routes (status pages, quote approval,
  * unsubscribe, webhooks) and signed-in-only routes (create a shop, accept an invite, /api/me) never see it.
@@ -31,13 +44,8 @@ export class ReadOnlyGuard implements CanActivate {
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const targets = [ctx.getHandler(), ctx.getClass()];
-    if (this.reflector.getAllAndOverride<boolean>(IS_PUBLIC, targets)) return true;
     const req = ctx.switchToHttp().getRequest<AuthedRequest>();
-    if (SAFE_METHODS.has(req.method.toUpperCase())) return true;
-    const permission = this.reflector.getAllAndOverride<Permission | undefined>(PERMISSION, targets);
-    const shopScoped = !!permission || !!this.reflector.getAllAndOverride<boolean>(SHOP_SCOPED, targets);
-    if (!shopScoped) return true;
-    if (this.reflector.getAllAndOverride<ReadOnlyAllowedAction | undefined>(READ_ONLY_ACTION, targets)) return true;
+    if (!readOnlyCheckApplies(this.reflector, targets, req.method)) return true;
     const shop = req.auth?.activeShop;
     if (!shop) return true; // PermissionGuard already refused; never reached.
     const access = await this.billing.forRequest(req, shop.shopId, req.auth?.user.id ?? null);

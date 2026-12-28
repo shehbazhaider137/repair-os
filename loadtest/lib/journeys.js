@@ -2,7 +2,19 @@
  * Weighted user journeys (story §2.2). Each iteration runs one journey of a few requests; the profiles convert the
  * target request rate into an iteration rate with REQUESTS_PER_ITERATION.
  */
+import { Counter } from 'k6/metrics';
 import { api, dayOffset, done, json, openStatuses, pick, statusByName, uuid } from './common.js';
+
+/**
+ * PERF-12: tickets opened and closed by the journeys, so a run's summary shows the open queues stay level (closed ≈
+ * opened). Front desk check-ins wait in `toCollect` (per VU, per shop) until a technician journey of the same VU and
+ * shop collects them; checkout collects the ticket it sells.
+ */
+export const ticketsOpened = new Counter('tickets_opened');
+export const ticketsClosed = new Counter('tickets_closed');
+const toCollect = new Map();
+/** Front desk opens 0.4 tickets per iteration and technician runs 0.25 times: up to 3 a run keeps the queue bounded. */
+export const COLLECT_PER_TECHNICIAN = 3;
 
 const PHONE = {
   US: () => `+1212${400 + Math.floor(Math.random() * 500)}${String(Math.floor(Math.random() * 10000)).padStart(4, '0')}`,
@@ -28,6 +40,12 @@ export function frontDesk(ctx) {
           issues: [{ code: 'SCREEN_CRACKED' }],
         };
   const created = json(api(ctx, 'POST', '/api/tickets', body, 'checkin', { idempotencyKey: key }));
+  if (created?.id) {
+    ticketsOpened.add(1);
+    const queue = toCollect.get(s.index) ?? [];
+    queue.push(created.id);
+    toCollect.set(s.index, queue);
+  }
   // 1 in 10: the counter double-submits; the same key must return the same ticket (story §2.5 edge case).
   if (created?.id && Math.random() < 0.1) {
     const again = json(api(ctx, 'POST', '/api/tickets', body, 'checkin', { idempotencyKey: key, name: 'POST checkin (repeat)' }));
@@ -38,7 +56,11 @@ export function frontDesk(ctx) {
   done(ctx);
 }
 
-/** Technician (25 %): queue, open ticket, change status, add a part line (stock movement), add a note. 6 requests. */
+/**
+ * Technician (25 %): queue, open ticket, change status, add a part line (stock movement), add a note, then (PERF-12)
+ * "collect and close": up to COLLECT_PER_TECHNICIAN front desk tickets of this shop go Ready for pickup → Collected
+ * (no lines, nothing owed). 6 requests plus 2 per collected ticket (about 1.6 on average).
+ */
 export function technician(ctx) {
   const s = ctx.shop;
   const t = pick(s.tickets);
@@ -54,15 +76,37 @@ export function technician(ctx) {
     });
   }
   api(ctx, 'POST', `/api/tickets/${t.id}/notes`, { body: `Load test note ${__ITER}` }, 'write');
+  collectAndClose(ctx);
   done(ctx);
 }
 
-/** Checkout (15 %): check in, add a line, ready, preview + checkout (ticket + retail, cash + card), invoice print data; 1 in 20 refunds a line. */
+/** PERF-12: hands back waiting front desk tickets of this VU's shop (Ready for pickup, then Collected). */
+export function collectAndClose(ctx, max = COLLECT_PER_TECHNICIAN) {
+  const s = ctx.shop;
+  const queue = toCollect.get(s.index) ?? [];
+  const ready = statusByName(s, 'Ready for pickup');
+  const collected = statusByName(s, 'Collected');
+  if (!ready || !collected) return;
+  for (let n = 0; n < max && queue.length; n++) {
+    const id = queue.shift();
+    const r = api(ctx, 'POST', `/api/tickets/${id}/status`, { statusId: ready.id }, 'status', { idempotencyKey: uuid(), name: 'POST status (ready to collect)', expect: [200, 409] });
+    if (r.status !== 200) continue;
+    const c = api(ctx, 'POST', `/api/tickets/${id}/status`, { statusId: collected.id }, 'status', { idempotencyKey: uuid(), name: 'POST status (collect)', expect: [200, 409] });
+    if (c.status === 200) ticketsClosed.add(1);
+  }
+  toCollect.set(s.index, queue);
+}
+
+/**
+ * Checkout (15 %): check in, add a line, ready, preview + checkout (ticket + retail, cash + card) that also collects
+ * the ticket (PERF-12: it leaves the open queue), invoice print data; 1 in 20 refunds a line.
+ */
 export function checkout(ctx) {
   const s = ctx.shop;
   const t = pick(s.tickets);
   const created = json(api(ctx, 'POST', '/api/tickets', { customerId: t.customerId, deviceId: t.deviceId, issues: [{ code: 'BATTERY' }] }, 'checkin', { idempotencyKey: uuid() }));
   if (!created?.id) return done(ctx);
+  ticketsOpened.add(1);
   const unit = s.currency === 'PKR' ? 500000 : 5000;
   api(ctx, 'POST', `/api/tickets/${created.id}/items`, { itemsVersion: created.itemsVersion ?? 0, item: { kind: 'CUSTOM', description: 'Battery swap', unitPrice: { amountMinor: unit, currency: s.currency }, taxClass: 'SERVICES' }, quantity: 1 }, 'write', { expect: [201, 409] });
   api(ctx, 'POST', `/api/tickets/${created.id}/status`, { statusId: statusByName(s, 'Ready for pickup').id }, 'status', { idempotencyKey: uuid() });
@@ -81,6 +125,7 @@ export function checkout(ctx) {
         ...cart,
         expectedTotalMinor: p.totals.totalMinor,
         ticketItemsVersions: p.ticketItemsVersions,
+        collect: { ticketIds: [created.id] },
         tenders: [
           { method: 'CASH', amountMinor: cash, tenderedMinor: cash },
           { method: 'CARD', amountMinor: due - cash, cardLast4: '4242' },
@@ -91,6 +136,7 @@ export function checkout(ctx) {
     ),
   );
   const invoiceId = res?.invoice?.id;
+  if (res?.collectedTicketIds?.includes(created.id)) ticketsClosed.add(1);
   if (invoiceId) {
     api(ctx, 'GET', `/api/invoices/${invoiceId}/print-data`, null, 'print');
     if (Math.random() < 0.05) {
@@ -133,7 +179,8 @@ export function background(ctx) {
 
 export const MIX = [
   { weight: 0.4, fn: frontDesk, requests: 5.1 },
-  { weight: 0.25, fn: technician, requests: 6 },
+  // PERF-12: 6 + 2 per collected front desk ticket (0.4 opened per iteration / 0.25 technician runs = 1.6 on average).
+  { weight: 0.25, fn: technician, requests: 9.2 },
   { weight: 0.15, fn: checkout, requests: 6.1 },
   { weight: 0.15, fn: owner, requests: 3.04 },
   { weight: 0.05, fn: background, requests: 1 },

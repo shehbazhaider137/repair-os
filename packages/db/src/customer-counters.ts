@@ -10,10 +10,12 @@ import type { ScopedTx } from './tenant';
  * READ COMMITTED snapshot) sees the ticket changes of any transaction that held the lock before: two tickets of one
  * customer closing at the same time can no longer both count the other as still open.
  */
-export async function refreshCustomerCounters(tx: ScopedTx, customerIds: Iterable<string>): Promise<void> {
+export async function refreshCustomerCounters(tx: ScopedTx, customerIds: Iterable<string>, opts: { locked?: boolean } = {}): Promise<void> {
   const unique = [...new Set(customerIds)].sort();
   if (!unique.length) return;
-  await lockCustomers(tx, unique);
+  // PERF-11: `locked` = this transaction already holds every one of these rows FOR UPDATE (taken in an earlier
+  // statement, or inserted by it), so the recount below is already a statement after the lock.
+  if (!opts.locked) await lockCustomers(tx, unique);
   // Sprint 8 (PERF-10): one statement for all of them (was one per customer; an import chunk touches up to 100).
   await tx.$executeRaw`
     UPDATE "customers" c SET
