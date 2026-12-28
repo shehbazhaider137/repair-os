@@ -267,7 +267,9 @@ describe('erase (A11 + tech lead clarification)', () => {
     firstName: 'Wilhelmina',
     lastName: 'Zamorakowski',
     email: 'wilhelmina.zamorakowski@example.org',
-    phone: '+447911123456',
+    // Unique to this test: findAnywhere searches the whole database, and settings.test.ts stores +447911123456 as a
+    // shop phone (that made this test depend on the file order).
+    phone: '+447700900461',
     phone2: '+447700900123',
     address: '42 Quayside Lofts',
     imei: '352099001761481',

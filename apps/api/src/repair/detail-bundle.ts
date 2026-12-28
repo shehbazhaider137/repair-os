@@ -173,8 +173,14 @@ export async function detailBundle(tx: ScopedTx, ticketId: string): Promise<Deta
                                                   'paidOutMinor', r."paidOutMinor", 'kind', r."kind") ORDER BY r."createdAt", r."id"), '[]'::json)
          FROM "refunds" r
         WHERE r."shopId" = t."shopId"
-          AND (r."ticketId" = t."id"
-               OR r."invoiceId" IN (SELECT l."invoiceId" FROM "invoice_lines" l WHERE l."shopId" = r."shopId" AND l."ticketId" = t."id"))) AS "refunds",
+          -- The ticket's own refunds, or refunds of an invoice with a line of this ticket. A UNION of two index lookups
+          -- (shopId+ticketId, shopId+invoiceId), not an OR: the OR made this a sequential scan of every refund with a
+          -- subquery per row (estimated cost ~720,000, which also pushed the statement over jit_above_cost).
+          AND r."id" IN (SELECT r1."id" FROM "refunds" r1 WHERE r1."shopId" = t."shopId" AND r1."ticketId" = t."id"
+                         UNION
+                         SELECT r2."id" FROM "invoice_lines" l
+                           JOIN "refunds" r2 ON r2."shopId" = l."shopId" AND r2."invoiceId" = l."invoiceId"
+                          WHERE l."shopId" = t."shopId" AND l."ticketId" = t."id")) AS "refunds",
       (SELECT coalesce(json_agg(json_build_object('id', l."id", 'invoiceId', l."invoiceId", 'parentLineId', l."parentLineId",
                                                   'ticketItemId', l."ticketItemId", 'description', l."description", 'totalMinor', l."totalMinor",
                                                   'warrantyEndsOn', to_char(l."warrantyEndsOn", 'YYYY-MM-DD'), 'numberDisplay', i."numberDisplay",

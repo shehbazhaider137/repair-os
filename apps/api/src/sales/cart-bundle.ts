@@ -75,16 +75,18 @@ export async function cartBundle(
       (SELECT coalesce(json_agg(row_to_json(pr)), '[]'::json)
          FROM "products" pr
         WHERE pr."shopId" = app_current_shop_id()
-          AND (pr."id" = ANY(${input.productIds}::text[])
-               OR pr."id" IN (SELECT i."productId" FROM "ticket_items" i WHERE i."shopId" = app_current_shop_id() AND i."ticketId" IN (SELECT "id" FROM tk)))) AS "products",
+          -- A UNION of the ids, not an OR of two conditions: the OR scanned every product of the shop per cart read.
+          AND pr."id" IN (SELECT unnest(${input.productIds}::text[])
+                          UNION SELECT i."productId" FROM "ticket_items" i
+                                 WHERE i."shopId" = app_current_shop_id() AND i."ticketId" IN (SELECT "id" FROM tk))) AS "products",
       (SELECT coalesce(json_agg(row_to_json(sv)), '[]'::json)
          FROM "services" sv WHERE sv."shopId" = app_current_shop_id() AND sv."id" = ANY(${input.serviceIds}::text[])) AS "services",
       (SELECT coalesce(json_agg(json_build_object('productId', g."productId", 'onHand', g."onHand")), '[]'::json)
          FROM (SELECT sl."productId", sum(sl."onHand")::int AS "onHand" FROM "stock_levels" sl
                 WHERE sl."shopId" = app_current_shop_id()
-                  AND (sl."productId" = ANY(${input.productIds}::text[])
-                       OR sl."productId" IN (SELECT i."productId" FROM "ticket_items" i
-                                              WHERE i."shopId" = app_current_shop_id() AND i."ticketId" IN (SELECT "id" FROM tk)))
+                  AND sl."productId" IN (SELECT unnest(${input.productIds}::text[])
+                                         UNION SELECT i."productId" FROM "ticket_items" i
+                                                WHERE i."shopId" = app_current_shop_id() AND i."ticketId" IN (SELECT "id" FROM tk))
                 GROUP BY sl."productId") g) AS "levels",
       (SELECT st."preventNegativeStock" FROM "shop_inventory_settings" st WHERE st."shopId" = app_current_shop_id()) AS "preventNegativeStock",
       (SELECT row_to_json(c) FROM "customers" c WHERE c."shopId" = app_current_shop_id() AND c."id" = (SELECT "id" FROM cust)) AS "customer",

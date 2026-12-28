@@ -53,7 +53,12 @@ export async function reportTx<T>(db: TenantDb, fn: (tx: ScopedTx) => Promise<T>
       async (tx) => {
         // The shop context (set_config) is already the first statement; READ ONLY may still be set after it.
         await tx.$executeRaw`SET TRANSACTION READ ONLY`;
-        await tx.$executeRaw(Prisma.sql`SELECT set_config('statement_timeout', ${String(statementTimeoutMs)}, true)`);
+        // The tenant context turns JIT off (OLTP bundles, see tenant.ts); reports scan a period of the big tables and
+        // keep the deployment's own JIT setting (`reset_val`: server / database / role config), in the same statement.
+        await tx.$executeRaw(
+          Prisma.sql`SELECT set_config('statement_timeout', ${String(statementTimeoutMs)}, true),
+                            set_config('jit', (SELECT reset_val FROM pg_settings WHERE name = 'jit'), true)`,
+        );
         return fn(tx);
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout, maxWait: 5_000 },

@@ -176,9 +176,10 @@ describe('views, filters, search, sort, cursor, counts = dashboard (TL1, DB1)', 
     st = await statuses(shop.agent);
     techM = await addMember(app, adminDb, shop.shopId, 'TECHNICIAN', 'Vic Tech');
     ids.a = await checkInNew(shop.agent, { firstName: 'Ali', lastName: 'Khan', phone: '+12122003456', imei: imei(42) });
-    ids.b = await checkInNew(shop.agent, { firstName: 'Bea', lastName: 'Smith', extra: { priority: 'URGENT', assigneeUserId: techM.userId } });
-    ids.c = await checkInNew(shop.agent, { firstName: 'Cid', lastName: 'Jones' });
-    ids.d = await checkInNew(shop.agent, { firstName: 'Dee', lastName: 'Brown' });
+    // Fixed IMEIs: a random one can contain "3456" and match the search below (seen once in the Sprint 8 gate work).
+    ids.b = await checkInNew(shop.agent, { firstName: 'Bea', lastName: 'Smith', imei: imei(43), extra: { priority: 'URGENT', assigneeUserId: techM.userId } });
+    ids.c = await checkInNew(shop.agent, { firstName: 'Cid', lastName: 'Jones', imei: imei(44) });
+    ids.d = await checkInNew(shop.agent, { firstName: 'Dee', lastName: 'Brown', imei: imei(45) });
     // c → ready; d → collected
     await shop.agent.post(`/api/tickets/${ids.c.id}/status`).send({ statusId: st['Ready for pickup']!.id }).expect(200);
     await shop.agent.post(`/api/tickets/${ids.d.id}/status`).send({ statusId: st['Ready for pickup']!.id }).expect(200);
