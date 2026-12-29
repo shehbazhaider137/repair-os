@@ -66,19 +66,19 @@ export function VideoSlot({
 
   if (!video) return null;
   if (!src) {
+    // A compact card, not an empty 16:9 frame: with no video there is nothing to reserve the space for, and the tall
+    // empty frame pushed the welcome dialog past its max height (its actions were cut off on shorter screens).
     return (
       <Card variant="muted" padding={0}>
-        <AspectRatio ratio={16 / 9}>
-          <Center axis="both">
-            <VStack gap={1} hAlign="center">
-              <Icon icon={PlayCircleIcon} size="lg" color="secondary" />
-              <Text weight="semibold">Video coming soon</Text>
-              <Text type="supporting" color="secondary">
-                The steps below cover the same thing.
-              </Text>
-            </VStack>
-          </Center>
-        </AspectRatio>
+        <Center axis="both" padding={6}>
+          <VStack gap={1} hAlign="center">
+            <Icon icon={PlayCircleIcon} size="lg" color="secondary" />
+            <Text weight="semibold">Video coming soon</Text>
+            <Text type="supporting" color="secondary">
+              The steps below cover the same thing.
+            </Text>
+          </VStack>
+        </Center>
       </Card>
     );
   }
@@ -99,7 +99,8 @@ export function VideoSlot({
           ) : (
             <>
               {video.poster ? <Image src={video.poster} alt="" fill unoptimized /> : null}
-              <Center axis="both">
+              {/* Fills the ratio box, so the button sits in the middle of the poster, not at its top. */}
+              <Center axis="both" width="100%" height="100%">
                 <VStack gap={2} hAlign="center">
                   {video.poster ? null : <Text weight="semibold">{video.title}</Text>}
                   {watchHref ? (
