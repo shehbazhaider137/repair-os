@@ -190,6 +190,11 @@ export function decisionDto(d: QuoteDecision, users: Map<string, UserRef>): Quot
 /** Revisions of a ticket, newest first, with their decisions, as DTOs. */
 export async function revisionDtos(tx: ScopedTx, ticketId: string, now: Date, opts: { latestOnly?: boolean } = {}): Promise<QuoteRevisionDto[]> {
   const revs = await tx.quoteRevision.findMany({ where: { ticketId }, orderBy: { number: 'desc' }, ...(opts.latestOnly ? { take: 1 } : {}) });
+  return revisionDtosOf(tx, revs, now);
+}
+
+/** Revision rows (newest first) → DTOs with their decisions (no reads when there are none). */
+export async function revisionDtosOf(tx: ScopedTx, revs: readonly QuoteRevision[], now: Date): Promise<QuoteRevisionDto[]> {
   if (revs.length === 0) return [];
   const [decisions, terms] = await Promise.all([
     tx.quoteDecision.findMany({ where: { revisionId: { in: revs.map((r) => r.id) } } }),
@@ -208,11 +213,12 @@ export async function quoteSummary(
   items: TicketItem[],
   now: Date,
   viewer?: LineViewer,
+  pre?: QuotePreloaded,
 ): Promise<QuoteSummary> {
-  const users = await userRefs(tx, items.map((i) => i.createdByUserId));
-  const extras = await lineExtras(tx, items, viewer);
+  const users = pre ? await completeUserRefs(tx, pre.users, items.map((i) => i.createdByUserId)) : await userRefs(tx, items.map((i) => i.createdByUserId));
+  const extras = pre ? await completeLineExtras(tx, pre.onHand, items, viewer) : await lineExtras(tx, items, viewer);
   const dtos = items.map((i) => itemDto(i, users, extras));
-  const [latest] = await revisionDtos(tx, t.id, now, { latestOnly: true });
+  const [latest] = pre ? (pre.latest ? [pre.latest] : []) : await revisionDtos(tx, t.id, now, { latestOnly: true });
   const totals = items.length ? totalsOf(items, t.currency, t.pricesIncludeTax) : null;
   const total = quoteTotalMinor({ lineCount: items.length, linesTotalMinor: totals?.totalMinor ?? 0, estimateMinor: t.estimateMinor });
   let isOutOfDate = false;
@@ -244,6 +250,32 @@ export async function quoteSummary(
       ? { margin: ticketMargin(items.map((i) => ({ netMinor: i.netMinor, quantity: i.quantity, unitCostMinor: i.unitCostMinor, isPart: i.kind === 'PART' }))) }
       : {}),
   };
+}
+
+/**
+ * PERF-11: what `quoteSummary` would read, loaded by the caller with other reads (ticket detail). `users` and `onHand`
+ * may miss ids (a line added between the two statements): those are read as before.
+ */
+export interface QuotePreloaded {
+  /** UserRef by line creator id. */
+  users: Map<string, UserRef>;
+  /** On-hand by product id, as `lineExtras` (`null` = not tracked). */
+  onHand: Map<string, number | null>;
+  /** The newest revision (`revisionDtos(..., { latestOnly: true })[0]`), null when there is none. */
+  latest: QuoteRevisionDto | null;
+}
+
+async function completeUserRefs(tx: ScopedTx, known: Map<string, UserRef>, ids: (string | null)[]): Promise<Map<string, UserRef>> {
+  const missing = ids.filter((id): id is string => !!id && !known.has(id));
+  if (missing.length === 0) return known;
+  return new Map([...known, ...(await userRefs(tx, missing))]);
+}
+
+async function completeLineExtras(tx: ScopedTx, known: Map<string, number | null>, items: readonly TicketItem[], viewer: LineViewer | undefined): Promise<LineExtras> {
+  const missing = items.filter((i) => i.productId && !known.has(i.productId));
+  if (missing.length === 0) return { onHand: known, canViewCost: viewer?.canViewCost ?? false };
+  const more = await lineExtras(tx, missing, viewer);
+  return { onHand: new Map([...known, ...more.onHand]), canViewCost: more.canViewCost };
 }
 
 /** Lines of a ticket in order. */

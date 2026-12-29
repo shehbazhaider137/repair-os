@@ -24,9 +24,20 @@ interface TenantTxState {
 }
 const tenantTxStore = new AsyncLocalStorage<TenantTxState>();
 
-/** `SELECT set_config(..., true)` = SET LOCAL: the values vanish when the transaction ends. */
+/**
+ * `SELECT set_config(..., true)` = SET LOCAL: the values vanish when the transaction ends.
+ *
+ * Sprint 8 (PERF-11 contention fix): `jit` is off for every tenant transaction, in the same statement (no extra round
+ * trip). The single-statement detail / invoice / cart bundles have many correlated subqueries; once a table's
+ * statistics are skewed (one shop with 40,000 invoice lines on one ticket, as reports-performance seeds), their
+ * estimated cost passes `jit_above_cost` and Postgres JIT-compiled ~460 functions per call: 3.4 s of CPU for a query
+ * that executes in 2 ms. Under a parallel test run (or real load) that serialised every ticket read behind the CPU, held
+ * row locks for seconds and ran the pool dry (503 "busy", 5 s transaction timeouts). These are short OLTP statements
+ * (and reports stay well under a second): JIT never pays for itself here. Evidence: loadtest/RESULTS.md "PERF-11 under
+ * contention".
+ */
 function setConfigSql(shopId: string, userId: string | null | undefined): Prisma.Sql {
-  return Prisma.sql`SELECT set_config('app.shop_id', ${shopId}, true), set_config('app.user_id', ${userId ?? ''}, true)`;
+  return Prisma.sql`SELECT set_config('app.shop_id', ${shopId}, true), set_config('app.user_id', ${userId ?? ''}, true), set_config('jit', 'off', true)`;
 }
 
 /**

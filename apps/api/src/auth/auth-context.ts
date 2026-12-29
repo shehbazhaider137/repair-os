@@ -1,5 +1,6 @@
 import { applyDecorators, createParamDecorator, type ExecutionContext, SetMetadata } from '@nestjs/common';
 import type { Permission, Role } from '@repairos/contracts';
+import type { BillingSnapshotRow } from '@repairos/db';
 import type { Request } from 'express';
 import { ApiException, forbidden } from '../common/errors';
 
@@ -32,7 +33,11 @@ export interface AuthContext {
   accessRemovedShopId: string | null;
 }
 
-export type AuthedRequest = Request & { auth?: AuthContext };
+export type AuthedRequest = Request & {
+  auth?: AuthContext;
+  /** PERF-11: the active shop's billing snapshot, read by the AuthGuard's batch transaction on write routes. */
+  billingSnapshot?: BillingSnapshotRow;
+};
 
 export const IS_PUBLIC = 'repairos:isPublic';
 export const OPTIONAL_AUTH = 'repairos:optionalAuth';

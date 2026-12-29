@@ -174,6 +174,11 @@ With no `app.shop_id` set, the app role sees **zero** tenant rows and cannot wri
 The settings are transaction-local (`set_config(name, value, true)`, i.e. `SET LOCAL`), so they can never
 leak to another request through the connection pool.
 
+The same statement also sets `jit = off` (Sprint 8): the single-statement bundles (ticket / invoice detail, cart) have
+dozens of correlated subqueries, and with skewed statistics their estimated cost passed `jit_above_cost`, so Postgres
+spent ~3.5 s compiling a 2 ms query (loadtest/RESULTS.md, "PERF-11 under contention"). `reportTx` puts the
+deployment's own JIT setting back for its snapshot.
+
 ```ts
 import { createPrismaClient, tenantDb, userTx } from '@repairos/db';
 
@@ -292,7 +297,7 @@ the lock order below.
 
 ### Lock order
 
-Every Sprint 2 write takes its row locks in this order (helpers in `apps/api/src/repair/locks.ts`). A transaction may
+Every Sprint 2 write takes its row locks in this order (helpers in `packages/db/src/locks.ts`, re-exported by `apps/api/src/repair/locks.ts`). A transaction may
 skip levels, but never takes a lock of an earlier level after one of a later level; several rows of one level are
 locked in **one statement, sorted by id** (`ORDER BY "id" COLLATE "C"`).
 
@@ -645,8 +650,10 @@ A chunk is at most 500 rows in one transaction (front desk's check-in waits at m
 
 `import_batches.undoStartedAt` (undo deletes started) and `rowsPurgedAt` (set by `app_purge_import_batch_rows` with
 the rows it deletes; errors.csv is then 410) come from migration `20270105120000_sprint7_review_imports_beta`, with
-`app_stale_import_batches(activeMinutes, undoMinutes, limit)` (SECURITY DEFINER, pinned search_path, refuses a tenant
-transaction): ids, shopId, status and `undoStarted` of batches stuck in QUEUED / RUNNING / UNDOING across shops.
+`app_stale_import_batches(now, activeMinutes, undoMinutes, limit)` (SECURITY DEFINER, pinned search_path, refuses a
+tenant transaction; `now` added by `20270107090000_sql_clock_audit`, NULL = the database's time): ids, shopId, status
+and `undoStarted` of batches stuck in QUEUED / RUNNING / UNDOING across shops as of the sweeper's own clock, the same
+time it re-checks each batch with.
 `sweepStaleImports(db, { enqueue, … })` locks and re-checks each one in its shop's tenant transaction, then re-sends the
 run (QUEUED / RUNNING), re-sends the undo (deletes started) or puts the batch back to its completed status (undo
 never started), audits `import.recovered`, and enqueues after the commit. Used by the worker's daily `import-sweep`
