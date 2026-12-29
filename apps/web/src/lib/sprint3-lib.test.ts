@@ -26,7 +26,7 @@ import {
   taxIdFor,
   thermalLengthMm,
 } from './print-mapping';
-import { nbTicket, nextUrlExpiry, publicQuery, statusSentence, statusTone } from './public-status';
+import { formatPublicDate, nbTicket, nextUrlExpiry, publicDateFormatter, publicQuery, statusSentence, statusTone } from './public-status';
 import {
   decisionTarget,
   draftFromItem,
@@ -335,6 +335,15 @@ describe('print mapping (PrintData → @repairos/print)', () => {
 });
 
 describe('public status helpers', () => {
+  it('Sprint 9: dates in the shop locale and time zone, with one formatter per locale, zone and options', () => {
+    const shop = { locale: 'en-GB', timezone: 'Europe/London' };
+    const opts = { day: 'numeric', month: 'short', year: 'numeric' } as const;
+    expect(formatPublicDate('2026-07-01T23:30:00Z', shop, opts)).toBe('2 Jul 2026');
+    expect(formatPublicDate('2026-07-01T23:30:00Z', { locale: 'en-US', timezone: 'America/New_York' }, opts)).toBe('Jul 1, 2026');
+    expect(publicDateFormatter('en-GB', 'Europe/London', { ...opts })).toBe(publicDateFormatter('en-GB', 'Europe/London', opts));
+    expect(publicDateFormatter('en-GB', 'Asia/Karachi', opts)).not.toBe(publicDateFormatter('en-GB', 'Europe/London', opts));
+  });
+
   const page = PublicStatusPage.parse({
     shop: { name: 'Fix It', logo: null, phone: null, phoneHref: null, addressLines: [], hoursToday: '9:00–18:00', hours: [], whatsappUrl: null, locale: 'en-GB', currency: 'GBP', timezone: 'Europe/London' },
     greetingName: 'Ali',

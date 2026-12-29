@@ -55,3 +55,27 @@ export function publicQuery(search: { v?: string | null; q?: string | null }): s
   const s = p.toString();
   return s ? `?${s}` : '';
 }
+
+/**
+ * Sprint 9 (public status page CPU): `new Intl.DateTimeFormat` costs far more than `format()`, and the page formats
+ * up to a dozen dates per render, so the formatters are kept per locale, time zone and options. Bounded: the key space
+ * is markets × time zones × the page's few option sets; the cache starts again if it ever grows past the cap.
+ */
+const DATE_FORMATTERS_MAX = 500;
+const dateFormatters = new Map<string, Intl.DateTimeFormat>();
+
+export function publicDateFormatter(locale: string, timeZone: string, opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = `${locale}|${timeZone}|${JSON.stringify(opts)}`;
+  let fmt = dateFormatters.get(key);
+  if (!fmt) {
+    if (dateFormatters.size >= DATE_FORMATTERS_MAX) dateFormatters.clear();
+    fmt = new Intl.DateTimeFormat(locale, { timeZone, ...opts });
+    dateFormatters.set(key, fmt);
+  }
+  return fmt;
+}
+
+/** A date on the public page in the shop's locale and time zone. */
+export function formatPublicDate(iso: string, shop: { locale: string; timezone: string }, opts: Intl.DateTimeFormatOptions): string {
+  return publicDateFormatter(shop.locale, shop.timezone, opts).format(new Date(iso));
+}

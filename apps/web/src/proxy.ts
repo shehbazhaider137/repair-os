@@ -34,8 +34,10 @@ export function proxy(request: NextRequest) {
   }
 
   const headers = cleanHeaders(incoming);
-  const signedIn = hasSessionCookie(request.cookies.getAll().map((c) => c.name));
-  if (isSitePath(pathname) && !(pathname === '/' && signedIn)) {
+  // Sprint 9: only site paths look at the session cookie; app and public pages (/s/*) skip parsing cookies.
+  const site = isSitePath(pathname);
+  const signedIn = site && hasSessionCookie(request.cookies.getAll().map((c) => c.name));
+  if (site && !(pathname === '/' && signedIn)) {
     const region = requestRegion(searchParams.get('region'), incoming.get('x-vercel-ip-country'));
     const target = request.nextUrl.clone();
     target.pathname = siteRewritePath(pathname, { signedIn, region });

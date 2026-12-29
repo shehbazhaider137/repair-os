@@ -10,7 +10,6 @@ import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Card } from '@astryxdesign/core/Card';
-import { CheckboxInput } from '@astryxdesign/core/CheckboxInput';
 import { Collapsible } from '@astryxdesign/core/Collapsible';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { HStack } from '@astryxdesign/core/HStack';
@@ -20,8 +19,6 @@ import { List, ListItem } from '@astryxdesign/core/List';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { Step, Stepper } from '@astryxdesign/core/Stepper';
 import { Heading, Text } from '@astryxdesign/core/Text';
-import { TextArea } from '@astryxdesign/core/TextArea';
-import { TextInput } from '@astryxdesign/core/TextInput';
 import { VStack } from '@astryxdesign/core/VStack';
 import {
   ChatBubbleLeftRightIcon,
@@ -38,14 +35,32 @@ import {
   PublicStatusPage,
   type PublicDecisionInput,
 } from '@repairos/contracts';
+import dynamic from 'next/dynamic';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { TotalsBlock } from '@/components/quote/QuoteParts';
-import { PhotoGrid } from '@/components/ui/PhotoGrid';
+import { TotalsBlock } from '@/components/quote/TotalsBlock';
 import { apiFetch } from '@/lib/api';
 import { errorCode } from '@/lib/errors';
 import { formatMoney } from '@/lib/format';
-import { PROGRESS_LABELS, nbTicket, nextUrlExpiry, publicQuery, statusSentence, statusTone, stepLabel } from '@/lib/public-status';
-import { apiPath } from '@/lib/sprint3-queries';
+import { apiPath } from '@/lib/api-path';
+import { PROGRESS_LABELS, formatPublicDate, nbTicket, nextUrlExpiry, publicQuery, statusSentence, statusTone, stepLabel } from '@/lib/public-status';
+
+/*
+ * Sprint 9 (lighter public page): parts most visits never render stay out of the page's initial bundle and out of
+ * every server render's client-reference list. The approve/decline fields only appear after a tap (never in the
+ * server render; preloaded once the page is interactive, see `preloadDecisionFields`); the photo grid only when the
+ * ticket has customer photos, and it is still server-rendered then (readable without JavaScript).
+ */
+const loadCheckbox = () => import('@astryxdesign/core/CheckboxInput').then((m) => m.CheckboxInput);
+const loadTextInput = () => import('@astryxdesign/core/TextInput').then((m) => m.TextInput);
+const loadTextArea = () => import('@astryxdesign/core/TextArea').then((m) => m.TextArea);
+const CheckboxInput = dynamic(loadCheckbox, { ssr: false });
+const TextInput = dynamic(loadTextInput, { ssr: false });
+const TextArea = dynamic(loadTextArea, { ssr: false });
+const PhotoGrid = dynamic(() => import('@/components/ui/PhotoGrid').then((m) => m.PhotoGrid));
+
+function preloadDecisionFields() {
+  void Promise.all([loadCheckbox(), loadTextInput(), loadTextArea()]).catch(() => undefined);
+}
 
 /** Class of the Approve/Decline buttons that need JavaScript; hidden by the <noscript> style. */
 const JS_ONLY = 'repairos-js-only';
@@ -116,7 +131,7 @@ const logoStyle: CSSProperties = {
 };
 
 function fmtDate(iso: string, p: PublicStatusPage, opts: Intl.DateTimeFormatOptions): string {
-  return new Intl.DateTimeFormat(p.shop.locale, { timeZone: p.shop.timezone, ...opts }).format(new Date(iso));
+  return formatPublicDate(iso, p.shop, opts);
 }
 
 function ShopHeader({ p }: { p: PublicStatusPage }) {
@@ -275,6 +290,10 @@ export function PublicStatusView({
   const quoteRef = useRef<HTMLElement>(null);
   const state = thanks ? thanks.decision : (q?.state ?? null);
   const tone = statusTone(p.ticket.status.step, state);
+  const canDecide = state === 'PENDING' && !thanks;
+  useEffect(() => {
+    if (canDecide) preloadDecisionFields();
+  }, [canDecide]);
 
   const submit = async (decision: 'APPROVED' | 'DECLINED') => {
     if (!q) return;
