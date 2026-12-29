@@ -1,5 +1,185 @@
 # Load test results
 
+## Sprint 8 rerun: 2026-12-29 (backend, local processes)
+
+**Verdict: Baseline PASS with every budget met. Checkout p95 is 99 ms (budget 400 ms; Sprint 7: 424 ms), and the
+G11 Baseline condition is met. Soak (30 of 60 min) PASS. Peak: 0 errors at 130 req/s served, but p95 is 540 to
+780 ms. Spike: only 503s, and recovers within about a minute. Public burst FAIL: the public page p95 is 9 to 20 s, because the box runs out
+of CPU and the single web SSR process is where requests wait.** Two changes came out of this run: fewer pool checkouts
+per public page, and a notification worker that keeps up above Baseline. Both are described below.
+
+### Setup (and what differs from Run 2)
+
+| | |
+|---|---|
+| Code | `main` + `integration/sprint8` (PERF-11, PERF-10, PERF-12 harness), production builds (`apps/api/dist`, `apps/worker/dist`, `next build` into `.next-loadtest`) |
+| Machine | 4 vCPU, 15 GB, the same class as Run 2. **No Docker daemon on this box**, so the stack ran as plain host processes: 2 APIs (`node apps/api/dist/main.js`, `NODE_ENV=production`, values from `config/api.env`), the worker, `next start`, and a small Node round-robin proxy that plays `config/nginx.conf` (it copies `X-Loadtest-Client-IP` into `X-Forwarded-For` and `X-Real-IP`). k6 v2.4.0 is the binary from the `grafana/k6` image. **No container CPU limits** (Run 2 gave each API 1 CPU and Postgres 2) |
+| Database | Local Postgres 16, private database `repairos_lt8`, Redis db 13. **No PgBouncer.** The APIs connect directly with `?pgbouncer=true` (so Prisma behaves as it does behind the pooler: no prepared statements and the same `pg_type` lookups) and `DATABASE_POOL_SIZE=10` (2 × 10 = 20 connections, as in Run 2's fixed config). Worker: pool 10, imports 2 |
+| Data | `loadtest/seed.mjs` (100 shops, 10 large with 5,000 customers and 10,000 closed tickets each, 2,000 status tokens), freshly seeded before every run. **Exception:** the Soak's seed failed (its TRUNCATE deadlocked with the freshly started worker), so the Soak ran on the Spike's data plus the Spike's notification backlog: a heavier start than a fresh seed. Since then the worker starts only after the seed |
+| Durations | Baseline 15 min, Public burst 5 min, Spike 5 min 20 s, **Soak 30 min (story: 60, shortened)** with a 5,000-row import every 10 min. Extra: Peak 5 min, and the Baseline mix at `RATE=100` for 5 min (the highest rate that passes) |
+| Targets | Only localhost. The scripts' defaults are already local (`localhost:54080/54081`); they were overridden to this stack's ports with `LOADTEST_TARGET=http://localhost:3850`, `LOADTEST_WEB=http://localhost:3851` and `LOADTEST_API=http://localhost:3850` for the seed |
+| Not available | `pg_stat_statements` is not preloaded on this server, and server-wide config was out of bounds. In its place: `pg_stat_activity` and `pg_locks` sampled every 5 s, CPU per process from `/proc`, proxy-side latency per class, and the APIs' ALERT lines |
+
+Harness change: `seed.mjs` now also accepts `repairos_lt<n>*` databases (`checks.sh` was not changed: run `checks.sql`
+with `psql` against such a database).
+
+### Results (ms; budget in brackets; requests = every k6 request of that class)
+
+**Baseline (50 req/s mix, 15 min): PASS, k6 exit 0**
+
+| Class | Requests | req/s | p50 | p95 | p99 | 5xx + timeouts |
+|---|---|---|---|---|---|---|
+| list (300) | 5,299 | 5.9 | 15 | **22** | 29 | 0 |
+| detail = ticket GET (300) | 7,430 | 8.3 | 17 | **24** | 31 | 0 |
+| search (300) | 3,223 | 3.6 | 26 | **38** | 49 | 0 |
+| dashboard (300) | 1,215 | 1.4 | 44 | **61** | 73 | 0 |
+| status change (300) | 5,222 | 5.8 | 36 | **50** | 64 | 0 |
+| check-in (400) | 4,736 | 5.3 | 45 | **59** | 71 | 0 |
+| checkout (400) | 2,449 | 2.7 | 61 | **99** | 125 | 0 |
+| 31-day report (300) | 1,215 | 1.4 | 16 | **25** | 33 | 0 |
+| 366-day report (1,000) | 45 | 0.1 | 25 | **39** | 43 | 0 |
+| print / write / export | 4,420 / 5,349 / 1,215 | 4.9 / 5.9 / 1.4 | 34 / 36 / 25 | 49 / 59 / 34 | 61 / 73 / 45 | 0 |
+| **all** | **41,818** | **46.5** | | | | **0 %** (0 × 503, 0 other 5xx, 0 timeouts) |
+
+0 `CONFLICT` 409s, 0 unexpected 4xx, 0 dropped iterations, 0 ALERT lines, no lock waits in any sample, longest open
+transaction 91 ms. A second 15-minute Baseline after the changes below matched within a few ms (checkout p95 94 ms, the
+rest 21 to 60 ms, 0 errors).
+
+**Other profiles (p95 per class, ms)**
+
+| Class (budget) | Public burst (100/s public + 50/s mix) | Public burst, after the public-page change | Spike 50→300→50 | Soak 30/s, 30 min | Peak 150, 5 min | Mix at `RATE=100`, 5 min |
+|---|---|---|---|---|---|---|
+| list (300) | 6,910 | 526 | 9,144 | **25** | 541 | **29** |
+| detail (300) | 6,831 | 520 | 9,282 | **28** | 537 | **31** |
+| search (300) | 6,881 | 586 | 9,460 | **43** | 591 | **47** |
+| dashboard (300) | 6,822 | 768 | 9,750 | **67** | 746 | **77** |
+| status change (300) | 6,971 | 617 | 9,324 | **54** | 607 | **59** |
+| check-in (400) | 7,037 | 678 | 9,618 | **65** | 691 | **73** |
+| checkout (400) | 7,290 | 815 | 9,381 | **104** | 784 | **124** |
+| 31-day report (300) | 6,621 | 582 | 9,607 | **32** | 557 | **33** |
+| 366-day report (1,000) | 8,674 | **692** | 9,714 | **51** | **634** | **39** |
+| public page `/s/[token]` (200) | 8,975 (p50 5,768) | 20,000 (p50 5,591) | | | | |
+| p50 / p99, checkout | 2,544 / 9,450 | 332 / 1,045 | 3,865 / 10,190 | 65 / 127 | 276 / 1,005 | 65 / 149 |
+| requests / served req/s | 30,032 / 96.9 | 31,937 / 105.1 | 29,584 / 92.5 (peak 138) | 47,712 / 26.5 | 39,115 / 130.4 | 25,759 / 85.9 |
+| **5xx + timeouts (< 0.1 %)** | 2.15 % | 2.98 % | 3.21 % | **0 %** | **0 %** | **0 %** |
+| of which 503 / other 5xx / timeouts | 252 / 0 / 395 | **0** / 0 / 952 (all public page) | 949 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| dropped iterations (k6 out of VUs) | 11,766 | 11,468 | 2,418 | 0 | 0 | 0 |
+| ALERT `db-overloaded` (pool waits → 503) | 668 | **0** | 949 | 0 | 0 | 0 |
+| `CONFLICT` 409s (0) | 0 | 0 | 0 | 0 | 0 | 0 |
+| k6 exit | 99 | 99 | 99 | **0** | 99 | **0** |
+
+Bold = meets its budget. Every 5xx was a 503 with Retry-After (overload) or a k6 20 s timeout on the public page. There
+were no 500s in any run.
+
+- **Spike.** Per 30 s: 32 to 44 req/s at p95 56 to 96 ms before the spike, then 130 to 138 req/s served at p50 3 to 9 s
+  (300 offered) with 503s. **Within about a minute of the ramp-down (the second 30 s window after it) the p95 was
+  73 ms again.** Run 2 had 47.5 % errors, all 503, and took about 2 minutes to recover.
+- **Soak.** p95 per 5 minutes stayed flat (59 to 68 ms for all requests together). API RSS went from 240 to 420 MB in
+  the first 15 minutes and then stayed level (418 to 428 MB from minute 15 to 30). The worker held at 220 MB. Three
+  5,000-row imports finished in 15.5 s median, 17.8 s max (Run 2: 58.5 s), with `import_failed` 0. Open queues
+  (PERF-12): 4,924 opened, 2,759 closed in 30 minutes.
+- **Correctness after the Soak** (`checks.sql`): 0 problems for the stock ledger, invoice lines, payments, refunds
+  (108), balance due, and gapless invoice and ticket numbers (2,104 invoices). The same after the `RATE=100` run.
+
+### Budget verdicts
+
+| Budget | Verdict |
+|---|---|
+| Checkout p95 ≤ 400 ms at Baseline | **PASS: 99 ms** (Sprint 7: 424 ms). Also met at `RATE=100` (124 ms, 216 ms with the faster worker below) and in the Soak (104 ms) |
+| Every Baseline p95 budget, < 0.1 % errors, 0 `CONFLICT` | **PASS**: every class at 61 ms or less except checkout, 0 errors |
+| G11: Baseline passes with ≥ 3× headroom over measured pilot traffic | **The Baseline condition is met** for the first time. Baseline (100 shops, 10× the pilots by the story's sizing) passing gives ≥ 3× headroom as long as measured pilot traffic stays at or below about 15 req/s (46 req/s served ÷ 3). Pilot traffic itself was not measured here (it needs staging or production data). Under Run 2's stricter reading, capacity ≥ 3× Baseline on this box: **not met**. Every budget holds at 86 req/s (1.9×). 130 req/s (2.8×) is served with 0 errors but p95 540 to 780 ms, and the box saturates at about 135 req/s |
+| Pool waits | **None up to Peak**: 0 `db-overloaded` alerts in Baseline, Soak, Peak and `RATE=100`, and transactions under 0.5 s. They appear only past CPU saturation (Spike, Public burst before the change), where they answer 503 as designed (PERF-02) |
+| Peak 150 | p95 budgets FAIL (540 to 780 ms), errors PASS (0 %). Run 2: 24.6 % errors at 84 req/s served |
+| Public burst | **FAIL** (public page p95 9 to 20 s; see below) |
+| Spike | FAIL as expected at 300 req/s (3.2 % errors, all 503); recovers within about a minute |
+| Soak (30 of 60 min) | **PASS** (0 errors, flat p95, flat memory after 15 min) |
+| Notifications within 2 min | **PASS** at Soak rate (steady state p50 7.5 s, max 15 s). **FAILED above about 1.2× Baseline before the worker change** below. With the change, it keeps up at 86 req/s |
+
+### Compared with Sprint 7 (Run 2, pool 10) and PERF-11
+
+| | Run 2, 2 APIs × 10 (Docker, PgBouncer) | Sprint 8 rerun |
+|---|---|---|
+| Baseline p95 list / detail / search / dashboard / status / check-in / checkout / r31 / r366 | 93 / 137 / 164 / 259 / 284 / 369 / **424** / 118 / 221 | 22 / 24 / 38 / 61 / 50 / 59 / **99** / 25 / 39 |
+| Baseline errors / served req/s | 0 % / 48.9 | 0 % / 46.5 |
+| Peak 150 (5 min): errors / served req/s / p95 | 24.6 % / about 84 / 4,100 to 6,500 | 0 % / 130 / 537 to 784 |
+| Spike: errors / recovery | 47.5 % / about 2 min | 3.2 % / about 1 min |
+| Soak | 15 min, 0.45 % errors, p95 climbing to seconds (Run 1 pool config) | 30 min, 0 %, flat |
+| Import 5,000 rows | 58.5 s | 15.5 s (PERF-10 runner in the worker) |
+
+PERF-11 predicted fewer round trips on status change, check-in and checkout: 37→17, 48→25 and 63→29 per request. The
+classes it targeted improved the most: checkout p95 424 → 99 ms, check-in 369 → 59 ms, status change 284 → 50 ms.
+**Caveat:** this run had no container CPU caps and no PgBouncer hop, so part of the gain over Run 2 is the setup, not
+the code. The PERF-11 statement counts are pinned by `perf-round-trips.test.ts` (it passes). A Docker rerun on
+`integration/sprint8` would separate the two effects.
+
+### Public burst: cause, evidence and what changed
+
+**Cause: CPU saturation of the shared 4-vCPU box, with the web SSR process as the queue.** The offered load is
+150 req/s (100 SSR pages + 50 mix), and every public page costs a web render plus an API call.
+
+- Box CPU stayed at 371 to 383 of 400 % for the whole run (APIs 70 % each, web 55 to 65 %, Postgres about 115 %,
+  worker 30 %, plus k6).
+- Proxy-side latency per 30 s: **the API answered `/api/public/s/:token` in p50 210 to 390 ms (p95 380 to 800 ms),
+  while the web page took p50 5.2 to 6.6 s**. The web made one API call per page (React `cache()` works: API public
+  calls ≈ pages), so about 5 s of each page is spent queued inside `next start`.
+- Served pages levelled at about 60 a second with 400 k6 VUs busy (Little's law: 400 / 6 s ≈ 65), hence the dropped
+  iterations and the 20 s timeouts.
+- No lock waits: at most 1 ungranted lock in 1 or 2 samples. The longest transaction was 0.9 s.
+
+**What made it worse, now fixed (`apps/api/src/notifications/public.service.ts`).** The page's link and ticket checks
+were two standalone scoped reads, each its own BEGIN / set_config / query / COMMIT with its own pool checkout, ahead of
+the page transaction: 3 checkouts per page. Under the burst this emptied the 2 × 10 pool: **668 `db-overloaded` alerts
+and 252 503s on the staff mix, whose p95 rose to about 7 s.** The checks now run inside the page's transaction
+(through `PrismaService.forShop`, so standalone reads are counted). An invalid link is counted after the transaction,
+so Redis is never called while a connection is held. Decision and unsubscribe use one transaction for the same two
+reads.
+
+| `GET /api/public/s/:token` (perf-round-trips.test.ts) | Before | After |
+|---|---|---|
+| statements / round trips / transactions | 16 / 25 / 3 | 16 / **19** / **1** |
+| revoked link (404): transactions | 2 | **1** (nothing written) |
+
+Rerun of the same burst: **0 `db-overloaded`, 0 503s, staff-mix p95 7 s → 0.5 to 0.8 s**. The public page itself is
+unchanged (p50 5.6 s), because the web process is still the queue. More k6 requests hit the 20 s timeout this time
+(952 against 395), all on the public page.
+
+**Proposed next steps (not done here; outside backend's folders or too large):**
+
+1. Measure the burst with the web on its own CPU (in production it runs on Vercel Functions, which scale out, not on
+   the API box), or with several `next start` processes behind the proxy. On this box the web costs about 10 ms CPU a
+   page, so one dedicated core should serve about 100 pages a second.
+2. API side, if still needed: build the page in one statement, as PERF-11 did for the ticket detail. It is 16 statements
+   now (shop context 4, ticket, status, device, customer, notes, photos, logo, revision). Or cache the page per token
+   for a few seconds, with `viewCount` kept in Redis.
+
+### Notification worker: capped at 800 outbox rows a minute (fixed)
+
+**Evidence.** The scheduler tick ran every 15 s and consumed at most 200 outbox rows: exactly 200 rows per
+`processedAt` timestamp, four per minute, **800 rows a minute in every minute of the `RATE=100` run**. The mix writes
+about 0.24 outbox rows per request: Baseline ≈ 680 rows a minute (85 % of the cap, which is why Run 2's lag was already
+75 to 107 s), Peak ≈ 1,900. Above about 1.2× Baseline the lag grows without bound. At `RATE=100` it reached 195 to
+207 s, with 4,357 rows still pending at the end. The Spike's backlog of about 5,000 rows took the following Soak 7
+minutes to drain (max lag 306 s).
+
+**Fix (`apps/worker/src/notification-jobs.ts`, no API change).** When a pass consumes a full batch of 200, the tick
+runs the next pass at once, within 12 s (under the 15 s interval, so ticks don't pile up). It stops early when a pass
+had an error, so a failing row waits for the next tick instead of being retried in a tight loop. Due-message
+advancement is unchanged. Unit tests are in `notification-jobs.test.ts`. Same `RATE=100` run after the fix:
+**1,400 to 1,600 rows processed a minute**, lag falling from 100 s (the seed's backlog) to 35 s, 0 rows pending beyond
+the last minute. Cost: the worker uses 52 % of a core instead of 25 % while it catches up, and the mix p95 rose a
+little (checkout 124 → 216 ms, still in budget). The API's inline transport (`JobsService.runNotifyTick`, used without
+BullMQ) still takes one batch per tick: worth the same change if production uses it.
+
+### Other observations
+
+- **PERF-09 is still open:** `report-export-audit-failed` 11 times in the Public burst and 21 in the Spike (the CSV went
+  out, the audit row didn't). This happens only under overload.
+- The seed's TRUNCATE can deadlock with a worker that is already running. Start the worker after the seed (the Docker
+  stack starts `lt-worker` with the APIs, so this can happen there too).
+
+Logs of this run: k6 summaries and per-request CSVs, the proxy timings, `pg_stat_activity` samples and CPU samples were
+kept outside the repo, on the machine that ran it.
+
 ## PERF-11 changes: fewer round trips on check-in, status change and checkout (backend, Sprint 8)
 
 Measured per request in the API's integration tests (`apps/api/test/perf-round-trips.test.ts`, real Postgres, app role

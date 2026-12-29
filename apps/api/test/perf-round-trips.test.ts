@@ -13,14 +13,14 @@
  *   standalone    = scoped operations outside tx() (PrismaService.standaloneOps): must be 0 on these routes
  */
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import type { TicketDetail } from '@repairos/contracts';
+import type { PublicLinkResponse, TicketDetail } from '@repairos/contracts';
 import { SERVICE_UNAVAILABLE_RETRY_AFTER_SECONDS } from '@repairos/contracts';
 import { Prisma, PrismaClient } from '@repairos/db';
 import type { Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { isDbOverloaded, toApiError } from '../src/common/api-error.filter';
 import { PrismaService } from '../src/prisma/prisma.service';
-import { createTestApp } from './helpers';
+import { agentFor, createTestApp } from './helpers';
 import { checkInNew, signInOn, statuses } from './s2';
 import { type ShopTeam, shopTeam } from './s3a';
 import { key, openSession, preview, ticketWithLine } from './s5';
@@ -182,6 +182,24 @@ describe('PERF-01 round trips per request', () => {
     // PERF-11: was 55 statements, 63 round trips, 3 transactions (the cart reads, the session and the invoice detail are
     // now one statement each).
     expectWithin(u, { statements: 23, roundTrips: 29, transactions: 2 });
+  });
+});
+
+describe('Sprint 8 load test: the public status page', () => {
+  it('GET /api/public/s/:token: the link checks share the page transaction (one pool checkout, no standalone reads)', async () => {
+    const link = (await A.owner.agent.post(`/api/tickets/${ticket.id}/public-link/copy`).expect(200)).body as PublicLinkResponse;
+    const token = new URL(link.url).pathname.split('/').pop()!;
+    const pub = () => agentFor(app).get(`/api/public/s/${token}`).set('X-Forwarded-For', '203.0.113.80');
+    await pub().expect(200);
+    const u = await measure(pub, 200);
+    // Before: the link and ticket checks were two standalone scoped reads (two more BEGIN / set_config / query /
+    // COMMIT checkouts) ahead of the page transaction: 16 statements, 25 round trips, 3 transactions.
+    expectWithin(u, { statements: 16, roundTrips: 19, transactions: 1 });
+    // A revoked link: the same 404, one transaction (was 2), and nothing written.
+    await A.owner.agent.post(`/api/tickets/${ticket.id}/public-link/reset`).expect(200);
+    const gone = await measure(pub, 404);
+    expect(gone.transactions).toBe(1);
+    expect(gone.log.some((q) => /^UPDATE/i.test(q))).toBe(false);
   });
 });
 
