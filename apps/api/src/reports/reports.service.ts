@@ -5,7 +5,8 @@
  *   row count is checked before streaming (422 EXPORT_TOO_LARGE above 100,000); streamed in a 30 s-per-statement
  *   snapshot; the file ALWAYS ends with the "Total" row, or with `CSV_TRUNCATION_MARKER` when it stops after the
  *   headers were sent (G4); one `report.exported` audit row per export (report, from, to, row count; no filter text),
- *   preceded by `report.export_started`, committed before anything streams (PERF-09).
+ *   preceded by `report.export_started`, committed before anything streams (PERF-09); the "Total" row is sent only
+ *   once `report.exported` has committed (Sprint 9).
  * - Cost columns (cost, COGS, gross profit, margin, value at cost) only with `inventory.view_cost`: the keys are left
  *   out of the JSON and the columns out of the CSV (not blank).
  * - A timeout answers 503 REPORT_TIMEOUT and logs `ALERT report-timeout key=…`.
@@ -152,10 +153,14 @@ export class ReportsService {
 
   /**
    * PERF-09: (1) `report.export_started` is committed in its own transaction before anything is read or sent: if it
-   * cannot be written (e.g. the pool is exhausted: 503), no file goes out. (2) The rows stream from one snapshot.
-   * (3) `report.exported` (resolved range, rows written) is the completion row; if it fails, the started row remains
-   * and the failure is logged (`ALERT report-export-audit-failed`). Never two connections at once (no nested pool
-   * checkout under load).
+   * cannot be written (e.g. the pool is exhausted: 503), no file goes out. (2) The header and data rows stream from one
+   * snapshot. (3) `report.exported` (resolved range, rows written) is the completion row, committed after the snapshot
+   * ends and BEFORE the "Total" row is sent (Sprint 9): a complete file (one that ends with "Total", the only kind the
+   * web saves) therefore always has its completion row. If that write fails (overload), the file ends with
+   * `CSV_TRUNCATION_MARKER` instead, the failure is logged (`ALERT report-export-audit-failed`), the started row
+   * remains, and the export is not counted against the hourly limit. Audit rows are append-only (the app role has no
+   * UPDATE on audit_logs), so the row count goes into the second row instead of updating the first. Never two
+   * connections at once (no nested pool checkout under load).
    */
   private async stream(
     actor: Actor,
@@ -181,6 +186,7 @@ export class ReportsService {
 
     let written = 0;
     let file: { from: string; to: string } | null = null;
+    let totalLine: string | null = null;
     try {
       await this.timed(key, () =>
         reportTx(
@@ -210,14 +216,20 @@ export class ReportsService {
               written += rows.length;
               await write(res, chunk);
             });
-            await write(res, csvRecordLine(columns, p.totals, ctx, CSV_TOTAL_LABEL));
+            // Sent only after the completion row commits (below).
+            totalLine = csvRecordLine(columns, p.totals, ctx, CSV_TOTAL_LABEL);
           },
           { statementTimeoutMs: EXPORT_STATEMENT_TIMEOUT_MS, transactionTimeoutMs: 120_000 },
         ),
       );
-      // The completion row is written before the response ends (the started row is already committed).
-      if (file) await this.auditCompleted(actor, key, detail, file, written);
-      res.end();
+      // The completion row is committed before the "Total" row goes out (the started row is already committed).
+      if (file && totalLine !== null && (await this.auditCompleted(actor, key, detail, file, written))) {
+        res.end(totalLine);
+        return;
+      }
+      // No completion row: the file must not look complete. Nothing usable was produced, so it isn't counted.
+      await this.limits.refund(EXPORT_RATE_LIMIT_NAME, actor.userId);
+      endTruncated(res);
     } catch (err) {
       // Review fix 9: an export refused as too large produced no file, so it doesn't count against the hourly limit.
       if (err instanceof ApiException && err.code === 'EXPORT_TOO_LARGE') await this.limits.refund(EXPORT_RATE_LIMIT_NAME, actor.userId);
@@ -225,11 +237,7 @@ export class ReportsService {
       // G4: headers are gone, so the status can't change: end the file with the marker line the web checks for.
       this.logger.warn(`ALERT report-export-aborted key=${key} rows=${written} (${err instanceof Error ? err.message : String(err)})`);
       if (file) await this.auditCompleted(actor, key, detail, file, written);
-      try {
-        res.end(`${CSV_TRUNCATION_MARKER}\r\n`);
-      } catch {
-        // client already gone
-      }
+      endTruncated(res);
     }
   }
 
@@ -246,12 +254,14 @@ export class ReportsService {
     );
   }
 
-  /** PERF-09 step 3: the completion row; a failure is logged and the started row stays. */
-  private async auditCompleted(actor: Actor, key: ReportKey, detail: string | null, file: { from: string; to: string }, rowCount: number): Promise<void> {
+  /** PERF-09 step 3: the completion row. Returns false (logged; the started row stays) when it could not be written. */
+  private async auditCompleted(actor: Actor, key: ReportKey, detail: string | null, file: { from: string; to: string }, rowCount: number): Promise<boolean> {
     try {
       await this.writeCompleted(actor, key, detail, file, rowCount);
+      return true;
     } catch (err) {
-      this.logger.error(`ALERT report-export-audit-failed key=${key} rows=${rowCount} (report.export_started is kept): ${err instanceof Error ? err.message.split('\n').pop() : String(err)}`);
+      this.logger.error(`ALERT report-export-audit-failed key=${key} rows=${rowCount} (report.export_started is kept; file ended as truncated): ${err instanceof Error ? err.message.split('\n').pop() : String(err)}`);
+      return false;
     }
   }
 
@@ -277,6 +287,15 @@ function requestedRange(query: unknown): RequestedRange {
   const out: RequestedRange = {};
   for (const k of ['from', 'to', 'asOf'] as const) if (typeof q[k] === 'string') out[k] = q[k] as string;
   return out;
+}
+
+/** G4: ends the file with the marker line the web checks for (it then saves nothing and asks to try again). */
+function endTruncated(res: Response): void {
+  try {
+    res.end(`${CSV_TRUNCATION_MARKER}\r\n`);
+  } catch {
+    // client already gone
+  }
 }
 
 /** res.write with backpressure (a slow client must not make the API buffer the whole file). */
