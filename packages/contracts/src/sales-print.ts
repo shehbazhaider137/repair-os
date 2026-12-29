@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IsoDateTime, LocalDate } from './common';
 import { CountryCode, CurrencyCode } from './markets';
 import { MAX_PRINT_COPIES, PaperSize, PrintFormat } from './print';
@@ -214,8 +214,7 @@ export const salesPrintPaper = (f: SalesPrintFormat): DocumentPaper => (f === 'T
  * timeline `printed` `{ document: 'invoice', format, copy, copies }` (PR1.4). Same permission as the print-data.
  */
 export const SalesPrintLogInput = z
-  .object({ format: SalesPrintFormat, copies: z.number().int().min(1).max(MAX_PRINT_COPIES).default(1), live: z.boolean().optional() })
-  .strict();
+  .strictObject({ format: SalesPrintFormat, copies: z.number().int().min(1).max(MAX_PRINT_COPIES).default(1), live: z.boolean().optional() });
 export type SalesPrintLogInput = z.input<typeof SalesPrintLogInput>;
 export const SalesPrintLogResponse = z.object({ copy: z.number().int().min(1) });
 export type SalesPrintLogResponse = z.infer<typeof SalesPrintLogResponse>;

@@ -1,5 +1,5 @@
 import { getCountryCallingCode, parsePhoneNumberFromString } from 'libphonenumber-js';
-import { z } from 'zod';
+import { z } from './zod';
 import { CursorQuery, EmailAddress, IdParam, IsoDateTime, LocalDate, RecordVersion, UserRef } from './common';
 import { type ConsentChannel, type ConsentPurpose, type ConsentSource, type PhoneLabel, type PreferredChannel, whatsappLink } from './customers';
 import { addCalendarDays, zonedParts, zonedTimeToUtc } from './due-dates';
@@ -651,12 +651,11 @@ export type NotificationTemplateListResponse = z.infer<typeof NotificationTempla
  * (audited with `reset: true`). Errors: 400, 404 (unknown key / status without notifyCustomer).
  */
 export const UpdateNotificationTemplateInput = z
-  .object({
+  .strictObject({
     subject: z.string().trim().max(TEMPLATE_SUBJECT_MAX).nullish().transform((v) => v || null),
     body: z.string().trim().min(1, 'Write a message').max(TEMPLATE_BODY_MAX.EMAIL),
     whatsappTemplateName: WhatsappLibraryTemplate.nullish().transform((v) => v ?? null),
-  })
-  .strict();
+  });
 export type UpdateNotificationTemplateInput = z.input<typeof UpdateNotificationTemplateInput>;
 
 /**
@@ -667,14 +666,13 @@ export type UpdateNotificationTemplateInput = z.input<typeof UpdateNotificationT
  * Errors: 400 TEMPLATE_INVALID, 404 (ticket).
  */
 export const TemplatePreviewInput = z
-  .object({
+  .strictObject({
     key: TemplateKey.optional(),
     body: z.string().max(TEMPLATE_BODY_MAX.EMAIL).optional(),
     subject: z.string().max(TEMPLATE_SUBJECT_MAX).optional(),
     channel: MessageChannel,
     ticketId: IdParam.optional(),
   })
-  .strict()
   .refine((v) => !!v.key || v.body !== undefined, 'Give a template key or a body');
 export type TemplatePreviewInput = z.infer<typeof TemplatePreviewInput>;
 
@@ -789,13 +787,12 @@ export type TicketMessageListResponse = z.infer<typeof TicketMessageListResponse
  * NO_CONTACT_ADDRESS / OUTSIDE_WHATSAPP_WINDOW / SMS_QUOTA_EXCEEDED, 429 RATE_LIMITED.
  */
 export const SendTicketMessageInput = z
-  .object({
+  .strictObject({
     templateKey: TemplateKey.optional(),
     customBody: z.string().trim().min(1, 'Write a message').max(CUSTOM_MESSAGE_MAX_CHARS, `Use ${CUSTOM_MESSAGE_MAX_CHARS} characters or fewer`).optional(),
     channel: MessageChannel.optional(),
     sendAt: z.enum(['now', 'quiet_end']).default('quiet_end'),
   })
-  .strict()
   .refine((v) => !!v.templateKey !== !!v.customBody, 'Choose a template or write a custom message');
 export type SendTicketMessageInput = z.input<typeof SendTicketMessageInput>;
 
@@ -841,7 +838,7 @@ export type ComposeContext = z.infer<typeof ComposeContext>;
  * the click-to-chat link was opened). POST /api/messages/:id/dismiss → 200 (TO_SEND → SKIPPED DISMISSED).
  * Errors: 404, 409 MESSAGE_NOT_ACTIONABLE (`{action}`), plus send errors for retry.
  */
-export const RetryMessageInput = z.object({ channel: MessageChannel.optional() }).strict();
+export const RetryMessageInput = z.strictObject({ channel: MessageChannel.optional() });
 export type RetryMessageInput = z.infer<typeof RetryMessageInput>;
 
 /**
@@ -888,14 +885,14 @@ export type MessageLogResponse = z.infer<typeof MessageLogResponse>;
  * (attached to the ticket: timeline `message_received`, "New reply" badge). POST /api/messages/:id/dismiss also
  * dismisses an unmatched message. Errors: 404, 409 MESSAGE_NOT_ACTIONABLE (already linked).
  */
-export const LinkMessageInput = z.object({ ticketId: IdParam }).strict();
+export const LinkMessageInput = z.strictObject({ ticketId: IdParam });
 export type LinkMessageInput = z.infer<typeof LinkMessageInput>;
 
 /**
  * PATCH /api/tickets/:id/notifications · body `{ muted }` · permission `tickets.edit` → 200 `{ muted }` (NT3).
  * Muted tickets plan no automatic messages; manual sends still work. Allowed on closed tickets. Not on the timeline.
  */
-export const TicketNotificationsInput = z.object({ muted: z.boolean() }).strict();
+export const TicketNotificationsInput = z.strictObject({ muted: z.boolean() });
 export type TicketNotificationsInput = z.infer<typeof TicketNotificationsInput>;
 
 // ---------- Settings → Notifications ----------
@@ -921,7 +918,7 @@ export type MessagingSettings = z.infer<typeof MessagingSettings>;
  * CHANNEL_NOT_AVAILABLE). Audits `shop.messaging_settings_updated`.
  */
 export const UpdateMessagingSettingsInput = z
-  .object({
+  .strictObject({
     version: RecordVersion,
     autoUpdatesEnabled: z.boolean().optional(),
     quietHoursEnabled: z.boolean().optional(),
@@ -930,9 +927,8 @@ export const UpdateMessagingSettingsInput = z
     replyToEmail: EmailAddress.nullable().optional(),
     whatsappMode: WhatsappMode.optional(),
   })
-  .strict()
   .refine((v) => Object.keys(v).some((k) => k !== 'version'), 'Change at least one setting')
-  .refine((v) => !v.quietStart || !v.quietEnd || v.quietStart !== v.quietEnd, { path: ['quietEnd'], message: 'Start and end must differ' });
+  .refine((v) => !v.quietStart || !v.quietEnd || v.quietStart !== v.quietEnd, { path: ['quietEnd'], error: 'Start and end must differ' });
 export type UpdateMessagingSettingsInput = z.input<typeof UpdateMessagingSettingsInput>;
 
 export const MessagingAccount = z.object({
@@ -962,10 +958,10 @@ export const MessagingAccountsResponse = z.object({
 export type MessagingAccountsResponse = z.infer<typeof MessagingAccountsResponse>;
 
 export const RequestMessagingAccountInput = z
-  .object({
+  .strictObject({
     channel: z.enum(['SMS', 'WHATSAPP']),
     businessDetails: z
-      .object({
+      .strictObject({
         legalName: z.string().trim().min(1).max(120),
         website: z.string().trim().url().max(200).nullish().transform((v) => v ?? null),
         contactName: z.string().trim().min(1).max(80),
@@ -975,13 +971,11 @@ export const RequestMessagingAccountInput = z
         /** US toll-free verification: expected monthly volume and use case. */
         monthlyVolume: z.number().int().min(0).max(100_000).nullish().transform((v) => v ?? null),
         notes: z.string().trim().max(500).nullish().transform((v) => v ?? null),
-      })
-      .strict(),
+      }),
   })
-  .strict()
   .superRefine((v, ctx) => {
     if (v.channel === 'WHATSAPP' && !v.businessDetails.whatsappNumber) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['businessDetails', 'whatsappNumber'], message: 'Enter the WhatsApp number to connect' });
+      ctx.addIssue({ code: 'custom', path: ['businessDetails', 'whatsappNumber'], message: 'Enter the WhatsApp number to connect' });
     }
   });
 export type RequestMessagingAccountInput = z.input<typeof RequestMessagingAccountInput>;

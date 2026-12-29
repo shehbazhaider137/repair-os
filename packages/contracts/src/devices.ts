@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IsoDateTime } from './common';
 import { DEVICE_TYPES, IMEI_DEVICE_TYPES } from './device-catalogue';
 import { optionalText } from './validators';
@@ -53,7 +53,7 @@ export const Imei = z.string().transform((raw, ctx) => {
   const s = normalizeImei(raw);
   if (/^\d{15}$/.test(s) && luhnValid(s)) return s;
   const lengthIssue = /^\d+$/.test(s) && s.length !== 15;
-  ctx.addIssue({ code: z.ZodIssueCode.custom, message: lengthIssue ? `${IMEI_ERROR} ${IMEI_LENGTH_HINT}` : IMEI_ERROR });
+  ctx.addIssue({ code: 'custom', message: lengthIssue ? `${IMEI_ERROR} ${IMEI_LENGTH_HINT}` : IMEI_ERROR, continue: true });
   return z.NEVER;
 });
 
@@ -71,7 +71,7 @@ export function normalizeSerial(raw: string | null | undefined): string | null {
 export const Serial = z.string().transform((raw, ctx) => {
   const s = normalizeSerial(raw);
   if (s) return s;
-  ctx.addIssue({ code: z.ZodIssueCode.custom, message: SERIAL_ERROR });
+  ctx.addIssue({ code: 'custom', message: SERIAL_ERROR, continue: true });
   return z.NEVER;
 });
 
@@ -136,11 +136,11 @@ export const PasswordCode = z
  * requires `customers.manage`. Never stored in web drafts (TK3.3).
  */
 export const PasscodeInput = z.discriminatedUnion('lockType', [
-  z.object({ lockType: z.literal('NONE') }).strict(),
-  z.object({ lockType: z.literal('NOT_SHARED') }).strict(),
-  z.object({ lockType: z.literal('PIN'), value: PinCode }).strict(),
-  z.object({ lockType: z.literal('PASSWORD'), value: PasswordCode }).strict(),
-  z.object({ lockType: z.literal('PATTERN'), pattern: PatternLock }).strict(),
+  z.strictObject({ lockType: z.literal('NONE') }),
+  z.strictObject({ lockType: z.literal('NOT_SHARED') }),
+  z.strictObject({ lockType: z.literal('PIN'), value: PinCode }),
+  z.strictObject({ lockType: z.literal('PASSWORD'), value: PasswordCode }),
+  z.strictObject({ lockType: z.literal('PATTERN'), pattern: PatternLock }),
 ]);
 export type PasscodeInput = z.infer<typeof PasscodeInput>;
 
@@ -185,7 +185,7 @@ const deviceFields = {
 
 const imeiTypeRule = (v: { type?: DeviceType; imei?: string | null }, ctx: z.RefinementCtx) => {
   if (v.imei && v.type && !IMEI_DEVICE_TYPES.includes(v.type)) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['imei'], message: 'IMEI is only recorded for phones, tablets and watches' });
+    ctx.addIssue({ code: 'custom', path: ['imei'], message: 'IMEI is only recorded for phones, tablets and watches' });
   }
 };
 
@@ -196,8 +196,7 @@ const imeiTypeRule = (v: { type?: DeviceType; imei?: string | null }, ctx: z.Ref
  * Also used nested as `newDevice` in check-in (`CreateTicketInput`).
  */
 export const CreateDeviceInput = z
-  .object({ ...deviceFields, passcode: PasscodeInput.optional() })
-  .strict()
+  .strictObject({ ...deviceFields, passcode: PasscodeInput.optional() })
   .superRefine(imeiTypeRule);
 export type CreateDeviceInput = z.infer<typeof CreateDeviceInput>;
 
@@ -209,7 +208,7 @@ export type CreateDeviceInput = z.infer<typeof CreateDeviceInput>;
  * erased customer: it keeps only type/brand/model and cannot be edited).
  */
 export const UpdateDeviceInput = z
-  .object({
+  .strictObject({
     type: DeviceType.optional(),
     brand: Brand.optional(),
     model: Model.optional(),
@@ -219,7 +218,6 @@ export const UpdateDeviceInput = z
     notes: optionalText(1000).optional(),
     passcode: PasscodeInput.optional(),
   })
-  .strict()
   .superRefine(imeiTypeRule);
 export type UpdateDeviceInput = z.input<typeof UpdateDeviceInput>;
 export type UpdateDeviceInputParsed = z.output<typeof UpdateDeviceInput>;
@@ -291,7 +289,7 @@ export const DeviceLookupQuery = z
     serial: Serial.optional(),
     customerId: z.string().min(1).optional(),
   })
-  .refine((v) => (v.imei ? 1 : 0) + (v.serial ? 1 : 0) === 1, { message: 'Give an IMEI or a serial number', path: ['imei'] });
+  .refine((v) => (v.imei ? 1 : 0) + (v.serial ? 1 : 0) === 1, { error: 'Give an IMEI or a serial number', path: ['imei'] });
 export type DeviceLookupQuery = z.infer<typeof DeviceLookupQuery>;
 
 export const DeviceLookupMatch = z.object({

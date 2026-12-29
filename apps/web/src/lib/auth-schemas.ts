@@ -29,5 +29,5 @@ export type SignUpForm = z.infer<typeof SignUpForm>;
 /** New password + confirmation for /reset-password. */
 export const NewPasswordForm = z
   .object({ password: NewPasswordSchema, confirm: z.string().min(1, 'Type the password again') })
-  .refine((v) => v.password === v.confirm, { path: ['confirm'], message: "Passwords don't match" });
+  .refine((v) => v.password === v.confirm, { path: ['confirm'], error: "Passwords don't match" });
 export type NewPasswordForm = z.infer<typeof NewPasswordForm>;

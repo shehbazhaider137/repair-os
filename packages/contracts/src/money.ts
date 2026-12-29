@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { CurrencyCode } from './markets';
 
 /**
@@ -27,10 +27,9 @@ export const MAX_ESTIMATE_MINOR = 1_000_000 * 100;
  * The API also requires `currency === shop.currency`, else 400 VALIDATION_FAILED at path `["estimate", "currency"]`.
  */
 export const EstimateInput = z
-  .object({ amountMinor: MinorAmount.max(MAX_ESTIMATE_MINOR, 'Use 1,000,000 or less'), currency: CurrencyCode })
-  .strict()
+  .strictObject({ amountMinor: MinorAmount.max(MAX_ESTIMATE_MINOR, 'Use 1,000,000 or less'), currency: CurrencyCode })
   .refine((m) => !WHOLE_UNIT_CURRENCIES.includes(m.currency) || m.amountMinor % 100 === 0, {
-    message: 'Use a whole amount',
+    error: 'Use a whole amount',
     path: ['amountMinor'],
   });
 export type EstimateInput = z.infer<typeof EstimateInput>;

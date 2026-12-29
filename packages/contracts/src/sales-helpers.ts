@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { addCalendarDays, localDateInZone } from './due-dates';
 import type { CountryCode, CurrencyCode } from './markets';
 import {

@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { BillingProviderName, MeBilling, ShopCreation } from './billing';
 import { MeUserSecurity } from './account';
 import { FeatureFlagsSchema } from './beta';
@@ -125,7 +125,9 @@ const clearableText = (max: number) =>
     .max(max)
     .nullable()
     .optional()
-    .transform((v) => (v === undefined ? undefined : v === null || v === '' ? null : v));
+    .transform((v) => (v === undefined ? undefined : v === null || v === '' ? null : v))
+    // Optional output key, as in zod 3 (zod 4 types `.optional().transform()` as required).
+    .optional();
 
 /**
  * PATCH /api/shop · permission `settings.manage` → 200 `ShopProfile`. Audits `shop.updated` (changed fields only).
@@ -135,7 +137,7 @@ const clearableText = (max: number) =>
  * Errors: 400 VALIDATION_FAILED.
  */
 export const UpdateShopProfileInput = z
-  .object({
+  .strictObject({
     name: ShopName.optional(),
     phone: clearableText(32),
     addressLine1: clearableText(120),
@@ -146,8 +148,7 @@ export const UpdateShopProfileInput = z
     timezone: z.string().min(1).max(64).optional(),
     /** Sprint 7 (PB4.4): owner/manager with settings.manage; audited in `shop.updated`. */
     usageAnalytics: z.boolean().optional(),
-  })
-  .strict();
+  });
 export type UpdateShopProfileInput = z.infer<typeof UpdateShopProfileInput>;
 
 /** Country-aware version of `UpdateShopProfileInput`: validates and returns normalised values (E.164 phone etc.). */
@@ -189,10 +190,10 @@ export const BusinessHoursDay = z
   })
   .superRefine((d, ctx) => {
     if (!d.isOpen) return;
-    if (!d.opensAt) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['opensAt'], message: 'Choose an opening time' });
-    if (!d.closesAt) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['closesAt'], message: 'Choose a closing time' });
+    if (!d.opensAt) ctx.addIssue({ code: 'custom', path: ['opensAt'], message: 'Choose an opening time' });
+    if (!d.closesAt) ctx.addIssue({ code: 'custom', path: ['closesAt'], message: 'Choose a closing time' });
     if (d.opensAt && d.closesAt && d.closesAt <= d.opensAt) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['closesAt'], message: 'Closing time must be after opening time' });
+      ctx.addIssue({ code: 'custom', path: ['closesAt'], message: 'Closing time must be after opening time' });
     }
   })
   .transform((d) => (d.isOpen ? d : { ...d, opensAt: null, closesAt: null }));
@@ -204,7 +205,7 @@ export const BusinessHoursWeek = z
   .length(7)
   .superRefine((days, ctx) => {
     const seen = new Set(days.map((d) => d.weekday));
-    if (seen.size !== 7) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Give each weekday exactly once' });
+    if (seen.size !== 7) ctx.addIssue({ code: 'custom', message: 'Give each weekday exactly once' });
   })
   .transform((days) => [...days].sort((a, b) => a.weekday - b.weekday));
 export type BusinessHoursWeek = z.infer<typeof BusinessHoursWeek>;
@@ -221,7 +222,7 @@ export const DEFAULT_BUSINESS_HOURS: BusinessHoursWeek = [0, 1, 2, 3, 4, 5, 6].m
  * Replaces the whole week. Audits `shop.hours_updated` (whole week before/after).
  * Errors: 400 VALIDATION_FAILED (paths like ["days", 2, "closesAt"]).
  */
-export const UpdateBusinessHoursInput = z.object({ days: BusinessHoursWeek }).strict();
+export const UpdateBusinessHoursInput = z.strictObject({ days: BusinessHoursWeek });
 export type UpdateBusinessHoursInput = z.infer<typeof UpdateBusinessHoursInput>;
 
 export const BusinessHoursResponse = z.object({ days: BusinessHoursWeek });
@@ -273,7 +274,7 @@ export type Membership = z.infer<typeof Membership>;
  */
 export const MeResponse = z.object({
   /** Sprint 7: security fields (`MeUserSecurity`) are optional so older responses still parse. */
-  user: z.object({ id: z.string(), name: z.string(), email: z.string().email() }).merge(MeUserSecurity.partial()),
+  user: z.object({ id: z.string(), name: z.string(), email: z.email(), ...MeUserSecurity.partial().shape }),
   /** ACTIVE memberships only, oldest first. */
   memberships: z.array(Membership),
   /** null until onboarding creates a shop, or when every membership is deactivated */

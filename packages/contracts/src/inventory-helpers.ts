@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { localDateInZone, zonedParts } from './due-dates';
 import type { CurrencyCode } from './markets';
 import { WHOLE_UNIT_CURRENCIES } from './money';

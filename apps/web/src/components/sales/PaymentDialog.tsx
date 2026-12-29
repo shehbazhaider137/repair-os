@@ -119,7 +119,7 @@ export function PaymentDialog({
   const allowUnpaid = can('pos.allow_unpaid');
   const canLeave = allowUnpaid && remaining > 0;
   const needsCustomer = leave && !preview.customer;
-  const emailMissing = emailOn && !customerEmail && !z.string().email().safeParse(emailTo.trim()).success;
+  const emailMissing = emailOn && !customerEmail && !z.email().safeParse(emailTo.trim()).success;
   const blocked =
     !sessionId ||
     over ||

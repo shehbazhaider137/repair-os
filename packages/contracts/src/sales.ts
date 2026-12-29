@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { SignatureCaptureInput } from './attachments';
 import { CursorQuery, EmailAddress, IdParam, IsoDateTime, LocalDate, PageSizeQuery, RecordVersion, SearchText, UserRef } from './common';
 import { CountryCode, CurrencyCode } from './markets';
@@ -36,7 +36,7 @@ import {
 // ---------- Shared constants and enums ----------
 
 /** Money-write idempotency keys are client UUIDs (`crypto.randomUUID()`), sent in `IDEMPOTENCY_KEY_HEADER`. */
-export const SalesIdempotencyKey = z.string().uuid();
+export const SalesIdempotencyKey = z.guid();
 
 /** Scopes of `sales_idempotency_keys` (R1). One key is unique per (shop, scope). */
 export const SALES_IDEMPOTENCY_SCOPES = [
@@ -252,7 +252,7 @@ export type SalesSettings = z.infer<typeof SalesSettings>;
  * 409 STALE_RECORD.
  */
 export const UpdateSalesSettingsInput = z
-  .object({
+  .strictObject({
     version: RecordVersion,
     invoicePrefix: DocumentPrefix.optional(),
     nextInvoiceNumber: z.number().int().min(1).max(999_999_999).optional(),
@@ -261,12 +261,11 @@ export const UpdateSalesSettingsInput = z
     otherPaymentMethods: z
       .array(
         z
-          .object({
+          .strictObject({
             id: z.string().min(1).max(64).optional(),
             label: z.string().trim().min(1, 'Enter a name').max(30, 'Use 30 characters or fewer'),
             active: z.boolean().default(true),
-          })
-          .strict(),
+          }),
       )
       .max(MAX_OTHER_PAYMENT_METHODS, `Up to ${MAX_OTHER_PAYMENT_METHODS} methods`)
       .optional(),
@@ -278,12 +277,11 @@ export const UpdateSalesSettingsInput = z
     refundPolicyText: optionalNote(500).optional(),
     defaultProductWarrantyDays: z.number().int().min(0).max(MAX_WARRANTY_DAYS).optional(),
   })
-  .strict()
   .superRefine((v, ctx) => {
     const labels = (v.otherPaymentMethods ?? []).map((m) => m.label.toLowerCase());
     labels.forEach((l, i) => {
       if (labels.indexOf(l) !== i || l === 'cash' || l === 'card') {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['otherPaymentMethods', i, 'label'], message: 'You already have a method with this name' });
+        ctx.addIssue({ code: 'custom', path: ['otherPaymentMethods', i, 'label'], message: 'You already have a method with this name' });
       }
     });
   });
@@ -326,9 +324,9 @@ export type Register = z.infer<typeof Register>;
 export const RegisterListQuery = z.object({ archived: z.enum(['active', 'archived', 'all']).default('active') });
 export const RegisterListResponse = z.object({ items: z.array(Register) });
 export type RegisterListResponse = z.infer<typeof RegisterListResponse>;
-export const CreateRegisterInput = z.object({ name: RegisterName }).strict();
+export const CreateRegisterInput = z.strictObject({ name: RegisterName });
 export type CreateRegisterInput = z.infer<typeof CreateRegisterInput>;
-export const UpdateRegisterInput = z.object({ name: RegisterName }).strict();
+export const UpdateRegisterInput = z.strictObject({ name: RegisterName });
 export type UpdateRegisterInput = z.infer<typeof UpdateRegisterInput>;
 
 /** Browser storage key of "this computer's register" (E9). */
@@ -348,8 +346,7 @@ export type DenominationCounts = z.infer<typeof DenominationCounts>;
  * 409 REGISTER_ARCHIVED, 400 VALIDATION_FAILED (PKR whole rupees; 0–100,000 major).
  */
 export const OpenRegisterSessionInput = z
-  .object({ openingFloatMinor: z.number().int().min(0).max(MAX_FLOAT_MINOR), denominations: DenominationCounts.optional() })
-  .strict();
+  .strictObject({ openingFloatMinor: z.number().int().min(0).max(MAX_FLOAT_MINOR), denominations: DenominationCounts.optional() });
 export type OpenRegisterSessionInput = z.infer<typeof OpenRegisterSessionInput>;
 
 export const CashMovementDto = z.object({
@@ -369,17 +366,16 @@ export type CashMovementDto = z.infer<typeof CashMovementDto>;
  * (`CASH_MOVEMENT_REASONS_BY_KIND`). Errors: 409 REGISTER_SESSION_CLOSED, 400 VALIDATION_FAILED.
  */
 export const CreateCashMovementInput = z
-  .object({
+  .strictObject({
     kind: CashMovementKind,
     amountMinor: z.number().int().min(1, 'Enter an amount').max(MAX_COUNTED_CASH_MINOR),
     reason: CashMovementReason,
     note: z.string().trim().max(200, 'Use 200 characters or fewer').nullish().transform((v) => v || null),
   })
-  .strict()
   .superRefine((v, ctx) => {
-    if (!CASH_MOVEMENT_REASONS_BY_KIND[v.kind].includes(v.reason)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['reason'], message: 'Choose a reason' });
-    if (v.note !== null && v.note.length < 3) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['note'], message: 'Use at least 3 characters' });
-    if (v.reason === 'OTHER' && !v.note) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['note'], message: 'Add a short note' });
+    if (!CASH_MOVEMENT_REASONS_BY_KIND[v.kind].includes(v.reason)) ctx.addIssue({ code: 'custom', path: ['reason'], message: 'Choose a reason' });
+    if (v.note !== null && v.note.length < 3) ctx.addIssue({ code: 'custom', path: ['note'], message: 'Use at least 3 characters' });
+    if (v.reason === 'OTHER' && !v.note) ctx.addIssue({ code: 'custom', path: ['note'], message: 'Add a short note' });
   });
 export type CreateCashMovementInput = z.input<typeof CreateCashMovementInput>;
 /** `exceedsExpectedCash` for pay-outs (RG2.3, G5); `expectedCashMinor` only for `reports.view`. */
@@ -394,7 +390,7 @@ export type CashMovementResponse = z.infer<typeof CashMovementResponse>;
  * POST /api/register-sessions/:id/drawer-check `{ amountMinor }` · `register.operate` → 200 `DrawerCheckResponse`.
  * Read-only check before a pay-out or cash refund (G5): would taking `amountMinor` out exceed expected cash?
  */
-export const DrawerCheckInput = z.object({ amountMinor: z.number().int().min(1).max(MAX_TENDER_MINOR) }).strict();
+export const DrawerCheckInput = z.strictObject({ amountMinor: z.number().int().min(1).max(MAX_TENDER_MINOR) });
 export const DrawerCheckResponse = z.object({ exceedsExpectedCash: z.boolean(), expectedCashMinor: z.number().int().optional() });
 export type DrawerCheckResponse = z.infer<typeof DrawerCheckResponse>;
 
@@ -463,11 +459,10 @@ export type RegisterSessionDto = z.infer<typeof RegisterSessionDto>;
  * This is where front desk first sees expected cash (after counting, E11).
  */
 export const CloseCheckInput = z
-  .object({
+  .strictObject({
     countedCashMinor: z.number().int().min(0).max(MAX_COUNTED_CASH_MINOR),
     cardTerminalTotalMinor: z.number().int().min(0).max(MAX_TENDER_MINOR).nullish(),
-  })
-  .strict();
+  });
 export type CloseCheckInput = z.infer<typeof CloseCheckInput>;
 export const CloseCheckResponse = z.object({
   expectedCashMinor: z.number().int(),
@@ -487,19 +482,18 @@ export type CloseCheckResponse = z.infer<typeof CloseCheckResponse>;
  * REGISTER_SESSION_CLOSED, 400 VALIDATION_FAILED (`leftInDrawerMinor` > counted).
  */
 export const CloseRegisterSessionInput = z
-  .object({
+  .strictObject({
     countedCashMinor: z.number().int().min(0).max(MAX_COUNTED_CASH_MINOR),
     denominations: DenominationCounts.optional(),
     cardTerminalTotalMinor: z.number().int().min(0).max(MAX_TENDER_MINOR).nullish(),
     leftInDrawerMinor: z.number().int().min(0).max(MAX_COUNTED_CASH_MINOR),
     note: Note3to300.nullish(),
   })
-  .strict()
-  .refine((v) => v.leftInDrawerMinor <= v.countedCashMinor, { path: ['leftInDrawerMinor'], message: "Can't be more than the counted cash" });
+  .refine((v) => v.leftInDrawerMinor <= v.countedCashMinor, { path: ['leftInDrawerMinor'], error: "Can't be more than the counted cash" });
 export type CloseRegisterSessionInput = z.infer<typeof CloseRegisterSessionInput>;
 
 /** POST /api/register-sessions/:id/notes `{ body }` · `reports.view` → 201. Audit `register_session.note_added`. */
-export const AddRegisterSessionNoteInput = z.object({ body: Note3to300 }).strict();
+export const AddRegisterSessionNoteInput = z.strictObject({ body: Note3to300 });
 export type AddRegisterSessionNoteInput = z.infer<typeof AddRegisterSessionNoteInput>;
 
 /** GET /api/register-sessions?registerId&from&to&mine&cursor&limit · `reports.view` (or `mine=true` with `register.operate`). */
@@ -541,37 +535,34 @@ export type RegisterSessionListResponse = z.infer<typeof RegisterSessionListResp
 // ---------- Cart, preview and checkout (CO1–CO4, PY1–PY4) ----------
 
 export const OrderDiscountInput = z
-  .object({
+  .strictObject({
     amountMinor: z.number().int().min(1).optional(),
     percentBp: z.number().int().min(1, 'Use 0.01% or more').max(10_000, 'Use 100% or less').optional(),
     reason: PriceChangeReasonInput,
   })
-  .strict()
   .refine((v) => (v.amountMinor === undefined) !== (v.percentBp === undefined), 'Give an amount or a percentage');
 export type OrderDiscountInput = z.input<typeof OrderDiscountInput>;
 
 /** A retail cart line (CO1.3). Ticket lines come from the ticket (read-only, D5). */
 export const CartLineInput = z.discriminatedUnion('kind', [
   z
-    .object({
+    .strictObject({
       kind: z.literal('PRODUCT'),
       productId: IdParam,
       quantity: z.number().int().min(1).max(999),
       priceOverride: PriceOverrideInput.optional(),
       discount: DiscountInput.optional(),
-    })
-    .strict(),
+    }),
   z
-    .object({
+    .strictObject({
       kind: z.literal('SERVICE'),
       serviceId: IdParam,
       quantity: z.number().int().min(1).max(999),
       priceOverride: PriceOverrideInput.optional(),
       discount: DiscountInput.optional(),
-    })
-    .strict(),
+    }),
   z
-    .object({
+    .strictObject({
       kind: z.literal('CUSTOM'),
       description: z.string().trim().min(1, 'Enter a description').max(120, 'Use 120 characters or fewer'),
       unitPriceMinor: z.number().int().min(0).max(100_000_000),
@@ -580,8 +571,7 @@ export const CartLineInput = z.discriminatedUnion('kind', [
       taxClass: TaxClass.default('GOODS'),
       warrantyDays: z.number().int().min(0).max(MAX_WARRANTY_DAYS).nullish(),
       discount: DiscountInput.optional(),
-    })
-    .strict(),
+    }),
 ]);
 export type CartLineInput = z.input<typeof CartLineInput>;
 
@@ -609,9 +599,8 @@ const cartFields = {
 
 /** POST /api/sales/preview · `pos.sell` → 200 `SalesPreviewResponse`. Writes nothing. Problems are data (contract ask 2). */
 export const SalesPreviewInput = z
-  .object(cartFields)
-  .strict()
-  .refine((v) => v.ticketIds.length + v.lines.length > 0, { message: 'Add something to the sale', path: ['lines'] });
+  .strictObject(cartFields)
+  .refine((v) => v.ticketIds.length + v.lines.length > 0, { error: 'Add something to the sale', path: ['lines'] });
 export type SalesPreviewInput = z.input<typeof SalesPreviewInput>;
 
 export const SaleLine = z.object({
@@ -751,24 +740,23 @@ export const TenderReference = z.string().trim().max(40, 'Use 40 characters or f
  * (400 PAYMENT_EXCEEDS_BALANCE). References with 12+ digits → 400 CARD_NUMBER_NOT_ALLOWED (`looksLikeCardNumber`).
  */
 export const TenderInput = z.discriminatedUnion('method', [
-  z.object({ method: z.literal('CASH'), amountMinor: MinorPositive, tenderedMinor: MinorPositive }).strict(),
-  z.object({ method: z.literal('CARD'), amountMinor: MinorPositive, cardLast4: CardLast4.nullish(), reference: TenderReference.nullish() }).strict(),
-  z.object({ method: z.literal('OTHER'), otherMethodId: z.string().min(1).max(64), amountMinor: MinorPositive, reference: TenderReference.nullish() }).strict(),
+  z.strictObject({ method: z.literal('CASH'), amountMinor: MinorPositive, tenderedMinor: MinorPositive }),
+  z.strictObject({ method: z.literal('CARD'), amountMinor: MinorPositive, cardLast4: CardLast4.nullish(), reference: TenderReference.nullish() }),
+  z.strictObject({ method: z.literal('OTHER'), otherMethodId: z.string().min(1).max(64), amountMinor: MinorPositive, reference: TenderReference.nullish() }),
 ]);
 export type TenderInput = z.input<typeof TenderInput>;
 
 /** Money given back (deposit return, refund): no tendered/change. */
 export const GiveBackTenderInput = z.discriminatedUnion('method', [
-  z.object({ method: z.literal('CASH'), amountMinor: MinorPositive }).strict(),
-  z.object({ method: z.literal('CARD'), amountMinor: MinorPositive, cardLast4: CardLast4.nullish(), reference: TenderReference.nullish() }).strict(),
-  z.object({ method: z.literal('OTHER'), otherMethodId: z.string().min(1).max(64), amountMinor: MinorPositive, reference: TenderReference.nullish() }).strict(),
+  z.strictObject({ method: z.literal('CASH'), amountMinor: MinorPositive }),
+  z.strictObject({ method: z.literal('CARD'), amountMinor: MinorPositive, cardLast4: CardLast4.nullish(), reference: TenderReference.nullish() }),
+  z.strictObject({ method: z.literal('OTHER'), otherMethodId: z.string().min(1).max(64), amountMinor: MinorPositive, reference: TenderReference.nullish() }),
 ]);
 export type GiveBackTenderInput = z.input<typeof GiveBackTenderInput>;
 
 export const UnpaidInput = z
-  .object({ reason: UnpaidReason, note: optionalNote(300) })
-  .strict()
-  .refine((v) => v.reason !== 'OTHER' || !!v.note, { path: ['note'], message: 'Say why' });
+  .strictObject({ reason: UnpaidReason, note: optionalNote(300) })
+  .refine((v) => v.reason !== 'OTHER' || !!v.note, { path: ['note'], error: 'Say why' });
 export type UnpaidInput = z.input<typeof UnpaidInput>;
 
 /**
@@ -778,7 +766,7 @@ export type UnpaidInput = z.input<typeof UnpaidInput>;
  * Errors: see story §3/§4 (TOTALS_CHANGED carries `{ preview }`).
  */
 export const CheckoutInput = z
-  .object({
+  .strictObject({
     sessionId: IdParam,
     ...cartFields,
     buyerTaxId: z.string().trim().max(30, 'Use 30 characters or fewer').nullish().transform((v) => v || null),
@@ -798,12 +786,11 @@ export const CheckoutInput = z
      * REQUIRED (400 SIGNATURE_REQUIRED); refused without tickets to collect (400). Claim errors: 404 (staged id of
      * another user, terms version), 410 UPLOAD_EXPIRED.
      */
-    collect: z.object({ ticketIds: z.array(IdParam).max(MAX_TICKETS_PER_SALE), pickupSignature: SignatureCaptureInput.optional() }).strict().optional(),
+    collect: z.strictObject({ ticketIds: z.array(IdParam).max(MAX_TICKETS_PER_SALE), pickupSignature: SignatureCaptureInput.optional() }).optional(),
     /** Typed address for a walk-in or a customer without email (not saved, E31); omitted = the customer's email when ticked. */
-    email: z.object({ send: z.boolean(), to: EmailAddress.nullish() }).strict().optional(),
+    email: z.strictObject({ send: z.boolean(), to: EmailAddress.nullish() }).optional(),
   })
-  .strict()
-  .refine((v) => v.ticketIds.length + v.lines.length > 0, { message: 'Add something to the sale', path: ['lines'] });
+  .refine((v) => v.ticketIds.length + v.lines.length > 0, { error: 'Add something to the sale', path: ['lines'] });
 export type CheckoutInput = z.input<typeof CheckoutInput>;
 
 /** Payment row as returned in invoices, receipts and the session. */
@@ -848,8 +835,7 @@ export type CheckoutResponse = z.infer<typeof CheckoutResponse>;
  * Ticket not CLOSED (409 TICKET_CLOSED); amount ≤ `maxDepositMinor` (400 DEPOSIT_EXCEEDS_QUOTE `{ maxMinor }`).
  */
 export const TakeDepositInput = z
-  .object({ sessionId: IdParam, tender: TenderInput, email: z.object({ send: z.boolean(), to: EmailAddress.nullish() }).strict().optional() })
-  .strict();
+  .strictObject({ sessionId: IdParam, tender: TenderInput, email: z.strictObject({ send: z.boolean(), to: EmailAddress.nullish() }).optional() });
 export type TakeDepositInput = z.input<typeof TakeDepositInput>;
 export const DepositResponse = z.object({
   payment: PaymentDto,
@@ -865,8 +851,7 @@ export type DepositResponse = z.infer<typeof DepositResponse>;
  * Cash may exceed the balance (change); others can't (409 PAYMENT_EXCEEDS_BALANCE `{ balanceDueMinor }`).
  */
 export const TakeInvoicePaymentInput = z
-  .object({ sessionId: IdParam, tenders: z.array(TenderInput).min(1).max(10), email: z.object({ send: z.boolean(), to: EmailAddress.nullish() }).strict().optional() })
-  .strict();
+  .strictObject({ sessionId: IdParam, tenders: z.array(TenderInput).min(1).max(10), email: z.strictObject({ send: z.boolean(), to: EmailAddress.nullish() }).optional() });
 export type TakeInvoicePaymentInput = z.input<typeof TakeInvoicePaymentInput>;
 export const InvoicePaymentResponse = z.object({
   payments: z.array(PaymentDto),
@@ -999,9 +984,8 @@ export type DocumentLookupResponse = z.infer<typeof DocumentLookupResponse>;
  * Errors: 409 VOID_NOT_ALLOWED `{ reason }`, 409 INVOICE_VOID.
  */
 export const VoidInvoiceInput = z
-  .object({ reason: VoidReason, note: optionalNote(300) })
-  .strict()
-  .refine((v) => v.reason !== 'OTHER' || !!v.note, { path: ['note'], message: 'Say why' });
+  .strictObject({ reason: VoidReason, note: optionalNote(300) })
+  .refine((v) => v.reason !== 'OTHER' || !!v.note, { path: ['note'], error: 'Say why' });
 export type VoidInvoiceInput = z.input<typeof VoidInvoiceInput>;
 
 // ---------- Refunds (§6.2, §6.3) ----------
@@ -1059,28 +1043,26 @@ export type RefundableResponse = z.infer<typeof RefundableResponse>;
  * balance reduced (400 REFUND_TENDER_MISMATCH `{ maxMinor }`). `version` from refundable (409 STALE_RECORD).
  */
 export const RefundLineInput = z
-  .object({
+  .strictObject({
     invoiceLineId: IdParam,
     quantity: z.number().int().min(1).max(999).optional(),
     amountMinor: z.number().int().min(1).max(MAX_TENDER_MINOR).optional(),
     restock: z.boolean().default(false),
   })
-  .strict()
   .refine((v) => (v.quantity === undefined) !== (v.amountMinor === undefined), 'Give a quantity or an amount')
-  .refine((v) => v.amountMinor === undefined || !v.restock, { path: ['restock'], message: "A part-price refund can't restock" });
+  .refine((v) => v.amountMinor === undefined || !v.restock, { path: ['restock'], error: "A part-price refund can't restock" });
 export const CreateRefundInput = z
-  .object({
+  .strictObject({
     sessionId: IdParam,
     version: RecordVersion,
     lines: z.array(RefundLineInput).min(1).max(MAX_SALE_LINES),
     reason: RefundReason,
     note: optionalNote(300),
     tenders: z.array(GiveBackTenderInput).max(10).default([]),
-    email: z.object({ send: z.boolean(), to: EmailAddress.nullish() }).strict().optional(),
+    email: z.strictObject({ send: z.boolean(), to: EmailAddress.nullish() }).optional(),
   })
-  .strict()
-  .refine((v) => v.reason !== 'OTHER' || !!v.note, { path: ['note'], message: 'Say why' })
-  .refine((v) => !v.lines.some((l) => l.amountMinor !== undefined) || v.lines.length === 1, { path: ['lines'], message: 'Refund part of a price on one line at a time' });
+  .refine((v) => v.reason !== 'OTHER' || !!v.note, { path: ['note'], error: 'Say why' })
+  .refine((v) => !v.lines.some((l) => l.amountMinor !== undefined) || v.lines.length === 1, { path: ['lines'], error: 'Refund part of a price on one line at a time' });
 export type CreateRefundInput = z.input<typeof CreateRefundInput>;
 
 /**
@@ -1089,10 +1071,9 @@ export type CreateRefundInput = z.input<typeof CreateRefundInput>;
  * `ticket.cancel_deposit`; method changes need `pos.refund`, E24); 409 TICKET_HAS_DEPOSIT without it.
  */
 export const DepositRefundInput = z
-  .object({ sessionId: IdParam, tenders: z.array(GiveBackTenderInput).min(1).max(10), reason: RefundReason.default('CHANGED_MIND'), note: optionalNote(300) })
-  .strict();
+  .strictObject({ sessionId: IdParam, tenders: z.array(GiveBackTenderInput).min(1).max(10), reason: RefundReason.default('CHANGED_MIND'), note: optionalNote(300) });
 export type DepositRefundInput = z.input<typeof DepositRefundInput>;
-export const CancelDepositRefundInput = z.object({ sessionId: IdParam, tenders: z.array(GiveBackTenderInput).min(1).max(10) }).strict();
+export const CancelDepositRefundInput = z.strictObject({ sessionId: IdParam, tenders: z.array(GiveBackTenderInput).min(1).max(10) });
 export type CancelDepositRefundInput = z.input<typeof CancelDepositRefundInput>;
 
 /**
@@ -1101,9 +1082,8 @@ export type CancelDepositRefundInput = z.input<typeof CancelDepositRefundInput>;
  * required when the ticket has no invoice yet (409 REGISTER_SESSION_REQUIRED), ignored otherwise.
  */
 export const CollectUnpaidInput = z
-  .object({ reason: UnpaidReason, note: optionalNote(300), sessionId: IdParam.optional() })
-  .strict()
-  .refine((v) => v.reason !== 'OTHER' || !!v.note, { path: ['note'], message: 'Say why' });
+  .strictObject({ reason: UnpaidReason, note: optionalNote(300), sessionId: IdParam.optional() })
+  .refine((v) => v.reason !== 'OTHER' || !!v.note, { path: ['note'], error: 'Say why' });
 export type CollectUnpaidInput = z.input<typeof CollectUnpaidInput>;
 
 export const RefundLineDto = z.object({
@@ -1189,8 +1169,7 @@ export type DeviceWarrantyResponse = z.infer<typeof DeviceWarrantyResponse>;
  * (409 WARRANTY_NOT_ALLOWED). Errors: 409 WARRANTY_LINE_NOT_COVERED.
  */
 export const AddWarrantyItemInput = z
-  .object({ itemsVersion: RecordVersion, fromInvoiceLineId: IdParam.optional(), fromTicketItemId: IdParam.optional() })
-  .strict()
+  .strictObject({ itemsVersion: RecordVersion, fromInvoiceLineId: IdParam.optional(), fromTicketItemId: IdParam.optional() })
   .refine((v) => (v.fromInvoiceLineId === undefined) !== (v.fromTicketItemId === undefined), 'Choose one line');
 export type AddWarrantyItemInput = z.infer<typeof AddWarrantyItemInput>;
 
@@ -1276,7 +1255,7 @@ export type InvoiceEmailedData = z.infer<typeof InvoiceEmailedData>;
 // ---------- Email (PR3) ----------
 
 /** POST /api/invoices/:id/email · /api/refunds/:id/email · /api/payments/:id/email `{ to? }` · `pos.sell` → 202. */
-export const SendDocumentEmailInput = z.object({ to: EmailAddress.nullish() }).strict();
+export const SendDocumentEmailInput = z.strictObject({ to: EmailAddress.nullish() });
 export type SendDocumentEmailInput = z.infer<typeof SendDocumentEmailInput>;
 export const SendDocumentEmailResponse = z.object({ messageId: z.string(), toMasked: MaskedEmail });
 export type SendDocumentEmailResponse = z.infer<typeof SendDocumentEmailResponse>;

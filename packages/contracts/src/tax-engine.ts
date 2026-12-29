@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import type { CurrencyCode } from './markets';
 import { WHOLE_UNIT_CURRENCIES } from './money';
 import { MAX_RATE_MILLI_PCT } from './tax';

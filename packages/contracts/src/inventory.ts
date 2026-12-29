@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { CursorQuery, IdParam, IsoDateTime, LocalDate, RecordVersion, UserRef } from './common';
 import { DEVICE_TYPES } from './device-catalogue';
 import { StockFilter, StockStatus } from './inventory-helpers';
@@ -75,9 +75,9 @@ export type ProductCategory = z.infer<typeof ProductCategory>;
  * move to "No category"); otherwise 409 CONFLICT with `{ productCount }`. Audit `product_category.deleted`.
  * Errors: 409 CATEGORY_DUPLICATE (case-insensitive), 409 CATEGORY_LIMIT_REACHED (200).
  */
-export const CreateCategoryInput = z.object({ name: CategoryName }).strict();
+export const CreateCategoryInput = z.strictObject({ name: CategoryName });
 export type CreateCategoryInput = z.infer<typeof CreateCategoryInput>;
-export const UpdateCategoryInput = z.object({ name: CategoryName }).strict();
+export const UpdateCategoryInput = z.strictObject({ name: CategoryName });
 export type UpdateCategoryInput = z.infer<typeof UpdateCategoryInput>;
 export const DeleteCategoryQuery = z.object({
   moveProducts: z
@@ -100,12 +100,11 @@ export const CompatibleModel = z.object({
 export type CompatibleModel = z.infer<typeof CompatibleModel>;
 
 export const CompatibleModelInput = z
-  .object({
+  .strictObject({
     deviceType: DeviceTypeEnum,
     brand: z.string().trim().min(1, 'Enter a brand').max(40, 'Use 40 characters or fewer'),
     model: optionalText(60),
-  })
-  .strict();
+  });
 export type CompatibleModelInput = z.input<typeof CompatibleModelInput>;
 
 export const CompatibleModelsInput = z.array(CompatibleModelInput).max(MAX_COMPATIBLE_MODELS, `Use up to ${MAX_COMPATIBLE_MODELS} models`);
@@ -258,7 +257,7 @@ const productWriteFields = {
  * 409 PRODUCT_BARCODE_TAKEN (`{ productId, name, sku }` of the other product), 409 SUPPLIER_ARCHIVED.
  */
 export const CreateInventoryProductInput = z
-  .object({
+  .strictObject({
     ...productWriteFields,
     kind: ProductKind.default('PART'),
     sku: Sku.optional(),
@@ -269,10 +268,9 @@ export const CreateInventoryProductInput = z
     cost: PriceInput.nullish(),
     openingStock: StockQtyOrZero.optional(),
   })
-  .strict()
   .superRefine((v, ctx) => {
     if (v.openingStock && v.trackStock === false) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['openingStock'], message: 'Turn on stock tracking to enter opening stock' });
+      ctx.addIssue({ code: 'custom', path: ['openingStock'], message: 'Turn on stock tracking to enter opening stock' });
     }
   });
 export type CreateInventoryProductInput = z.input<typeof CreateInventoryProductInput>;
@@ -291,7 +289,7 @@ export type CreateInventoryProductInput = z.input<typeof CreateInventoryProductI
  * PO has an unreceived line for it. POST /api/products/:id/restore → 200 (409 PRODUCT_SKU_TAKEN / BARCODE_TAKEN).
  */
 export const UpdateInventoryProductInput = z
-  .object({
+  .strictObject({
     version: RecordVersion,
     name: productWriteFields.name.optional(),
     kind: ProductKind.optional(),
@@ -310,15 +308,14 @@ export const UpdateInventoryProductInput = z
     notes: optionalText(500).optional(),
     warrantyDays: z.number().int().min(0, 'Use 0 or more').max(730, 'Use 730 days or fewer').nullable().optional(),
   })
-  .strict()
   .superRefine((v, ctx) => {
     if (v.currentStock !== undefined && v.trackStock !== true) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['currentStock'], message: 'Current stock can be entered only when turning tracking on' });
+      ctx.addIssue({ code: 'custom', path: ['currentStock'], message: 'Current stock can be entered only when turning tracking on' });
     }
   });
 export type UpdateInventoryProductInput = z.input<typeof UpdateInventoryProductInput>;
 
-export const ArchiveProductInput = z.object({ version: RecordVersion }).strict();
+export const ArchiveProductInput = z.strictObject({ version: RecordVersion });
 export type ArchiveProductInput = z.infer<typeof ArchiveProductInput>;
 
 /**
@@ -326,7 +323,7 @@ export type ArchiveProductInput = z.infer<typeof ArchiveProductInput>;
  * §2.3.4: corrects the average cost by hand (null = unknown). Required note. Audits `product.cost_changed`
  * (before/after `{ costMinor }`, no note). Writes NO movement. Errors: 403, 404, 409 STALE_RECORD.
  */
-export const SetAverageCostInput = z.object({ version: RecordVersion, cost: PriceInput.nullable(), note: MovementNote }).strict();
+export const SetAverageCostInput = z.strictObject({ version: RecordVersion, cost: PriceInput.nullable(), note: MovementNote });
 export type SetAverageCostInput = z.infer<typeof SetAverageCostInput>;
 
 /** GET /api/products/sku-suggestion?kind= · `inventory.manage` → 200 `{ sku }` (not reserved until saved). */
@@ -581,13 +578,13 @@ export type QuoteMargin = z.infer<typeof QuoteMargin>;
  */
 export const AdjustStockInput = z
   .discriminatedUnion('mode', [
-    z.object({ mode: z.literal('ADD'), quantity: StockQty, reason: z.enum(ADD_REASONS), note: MovementNote.nullish() }).strict(),
-    z.object({ mode: z.literal('REMOVE'), quantity: StockQty, reason: z.enum(REMOVE_REASONS), note: MovementNote.nullish() }).strict(),
-    z.object({ mode: z.literal('SET'), countedQuantity: StockQtyOrZero, note: MovementNote.nullish() }).strict(),
+    z.strictObject({ mode: z.literal('ADD'), quantity: StockQty, reason: z.enum(ADD_REASONS), note: MovementNote.nullish() }),
+    z.strictObject({ mode: z.literal('REMOVE'), quantity: StockQty, reason: z.enum(REMOVE_REASONS), note: MovementNote.nullish() }),
+    z.strictObject({ mode: z.literal('SET'), countedQuantity: StockQtyOrZero, note: MovementNote.nullish() }),
   ])
   .superRefine((v, ctx) => {
     if (v.mode !== 'SET' && (NOTE_REQUIRED_REASONS as readonly string[]).includes(v.reason) && !v.note) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['note'], message: 'Add a note (at least 3 characters)' });
+      ctx.addIssue({ code: 'custom', path: ['note'], message: 'Add a note (at least 3 characters)' });
     }
   });
 export type AdjustStockInput = z.input<typeof AdjustStockInput>;
@@ -598,8 +595,7 @@ export type AdjustStockInput = z.input<typeof AdjustStockInput>;
  * omitted keeps it. Turns tracking on. Audits `stock.received_manual`. `supplierId` is recorded in the audit only.
  */
 export const ManualReceiveInput = z
-  .object({ quantity: StockQty, unitCost: PriceInput.nullish(), supplierId: IdParam.nullish(), note: MovementNote.nullish() })
-  .strict();
+  .strictObject({ quantity: StockQty, unitCost: PriceInput.nullish(), supplierId: IdParam.nullish(), note: MovementNote.nullish() });
 export type ManualReceiveInput = z.input<typeof ManualReceiveInput>;
 
 export const StockWriteResponse = z.object({
@@ -628,16 +624,15 @@ export type StockCountStatus = z.infer<typeof StockCountStatus>;
  * `{ countId }`). Max 5,000 lines (400 VALIDATION_FAILED). CATEGORY needs `categoryId`, SELECTED needs `productIds`.
  */
 export const CreateStockCountInput = z
-  .object({
+  .strictObject({
     name: optionalText(60),
     scope: StockCountScope,
     categoryId: IdParam.nullish(),
     productIds: z.array(IdParam).max(MAX_STOCK_COUNT_LINES).optional(),
   })
-  .strict()
   .superRefine((v, ctx) => {
-    if (v.scope === 'CATEGORY' && !v.categoryId) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['categoryId'], message: 'Choose a category' });
-    if (v.scope === 'SELECTED' && !v.productIds?.length) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['productIds'], message: 'Select at least one product' });
+    if (v.scope === 'CATEGORY' && !v.categoryId) ctx.addIssue({ code: 'custom', path: ['categoryId'], message: 'Choose a category' });
+    if (v.scope === 'SELECTED' && !v.productIds?.length) ctx.addIssue({ code: 'custom', path: ['productIds'], message: 'Select at least one product' });
   });
 export type CreateStockCountInput = z.input<typeof CreateStockCountInput>;
 
@@ -715,8 +710,8 @@ export const StockCountConflictDetail = z.object({
 export type StockCountConflictDetail = z.infer<typeof StockCountConflictDetail>;
 
 export const SaveStockCountLineInput = z.union([
-  z.object({ countedQty: StockQtyOrZero }).strict(),
-  z.object({ add: z.number().int().min(1).max(MAX_STOCK_QUANTITY) }).strict(),
+  z.strictObject({ countedQty: StockQtyOrZero }),
+  z.strictObject({ add: z.number().int().min(1).max(MAX_STOCK_QUANTITY) }),
 ]);
 export type SaveStockCountLineInput = z.infer<typeof SaveStockCountLineInput>;
 
@@ -727,9 +722,9 @@ export type SaveStockCountLineInput = z.infer<typeof SaveStockCountLineInput>;
  * 409 STALE_RECORD.
  * POST /api/stock-counts/:id/cancel · body `{ version }` → 200; audit `stock_count.cancelled`; nothing else written.
  */
-export const PostStockCountInput = z.object({ version: RecordVersion, setUncountedToZero: z.boolean().default(false) }).strict();
+export const PostStockCountInput = z.strictObject({ version: RecordVersion, setUncountedToZero: z.boolean().default(false) });
 export type PostStockCountInput = z.input<typeof PostStockCountInput>;
-export const CancelStockCountInput = z.object({ version: RecordVersion }).strict();
+export const CancelStockCountInput = z.strictObject({ version: RecordVersion });
 export type CancelStockCountInput = z.infer<typeof CancelStockCountInput>;
 
 export function stockCountLabel(c: { name: string | null; number: number }): string {
@@ -750,21 +745,20 @@ export const InventorySettings = z.object({
 export type InventorySettings = z.infer<typeof InventorySettings>;
 
 export const UpdateInventorySettingsInput = z
-  .object({
+  .strictObject({
     version: RecordVersion,
     preventNegativeStock: z.boolean().optional(),
     lowStockDigestEnabled: z.boolean().optional(),
     skuPrefixPart: SkuPrefix.optional(),
     skuPrefixAccessory: SkuPrefix.optional(),
-  })
-  .strict();
+  });
 export type UpdateInventorySettingsInput = z.infer<typeof UpdateInventorySettingsInput>;
 
 /**
  * PATCH /api/me/memberships/:id · the member themself (own membership only, else 404) → 200 `MembershipPreferences`
  * (LS3.6, spec G6). `lowStockDigest` only matters for Owners and Managers; the `/profile` Email card shows it to them.
  */
-export const UpdateMembershipPreferencesInput = z.object({ lowStockDigest: z.boolean() }).strict();
+export const UpdateMembershipPreferencesInput = z.strictObject({ lowStockDigest: z.boolean() });
 export type UpdateMembershipPreferencesInput = z.infer<typeof UpdateMembershipPreferencesInput>;
 export const MembershipPreferences = z.object({ membershipId: z.string(), shopId: z.string(), lowStockDigest: z.boolean() });
 export type MembershipPreferences = z.infer<typeof MembershipPreferences>;

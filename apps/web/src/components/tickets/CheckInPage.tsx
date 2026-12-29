@@ -87,6 +87,7 @@ import {
   type IssueCode,
   type SearchCustomerResult,
   type TicketPriority,
+  toValidationIssues,
 } from '@repairos/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
@@ -680,7 +681,7 @@ function CheckInForm({
     });
     const parsed = createTicketSchema(ctx.country).safeParse(body);
     if (!parsed.success) {
-      applyIssues(parsed.error.issues);
+      applyIssues(toValidationIssues(parsed.error.issues));
       return;
     }
     setServerIssues({});

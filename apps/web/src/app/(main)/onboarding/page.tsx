@@ -53,21 +53,20 @@ function toPayload(values: CreateShopInput): CreateShopInput {
   return out;
 }
 
-/** Friendlier copy for the contract's built-in Zod messages. */
-const shopErrorMap: z.ZodErrorMap = (issue, ctx) => {
-  const field = issue.path[0];
-  if (field === 'country') return { message: 'Select the country your shop is in' };
+/**
+ * Friendlier copy for the contract's built-in Zod messages. Returning undefined falls through to the global
+ * (zod 3 compatible) messages; a message set on the schema itself still wins, as with zod 3's contextual errorMap.
+ */
+const shopErrorMap: z.core.$ZodErrorMap = (issue) => {
+  const field = issue.path?.[0];
+  if (field === 'country') return 'Select the country your shop is in';
   if (issue.code === 'too_small' && field === 'name') {
-    return {
-      message:
-        typeof ctx.data === 'string' && ctx.data.trim() === ''
-          ? 'Enter your shop name'
-          : `Use at least ${String(issue.minimum)} characters`,
-    };
+    return typeof issue.input === 'string' && issue.input.trim() === ''
+      ? 'Enter your shop name'
+      : `Use at least ${String(issue.minimum)} characters`;
   }
-  if (issue.code === 'too_big')
-    return { message: `Use ${String(issue.maximum)} characters or fewer` };
-  return { message: ctx.defaultError };
+  if (issue.code === 'too_big') return `Use ${String(issue.maximum)} characters or fewer`;
+  return undefined;
 };
 
 function MarketSummary({ country }: { country: CountryCode | undefined }) {
@@ -111,8 +110,7 @@ function Onboarding() {
   const queryClient = useQueryClient();
 
   const { control, handleSubmit, setError, setValue } = useForm<FormInput, unknown, CreateShopInput>({
-    // zod 3 types ParseParams with every key required; the resolver only reads errorMap.
-    resolver: zodResolver(CreateShopInput, { errorMap: shopErrorMap } as z.ParseParams),
+    resolver: zodResolver(CreateShopInput, { error: shopErrorMap }),
     defaultValues: {
       name: '',
       country: undefined,

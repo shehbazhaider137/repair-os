@@ -9,7 +9,7 @@ import {
   type PhotoUploadFields,
   type StagedUploadFields,
 } from '@repairos/contracts';
-import type { ZodType, ZodTypeDef } from 'zod';
+import type { ZodType } from 'zod';
 import { shopHeaderFor } from './api';
 import { apiPath } from './sprint3-queries';
 import { UPLOAD_ERROR_COPY, UploadError, type FileLike, type PresignedUpload, type UploadTransport } from './upload-queue';
@@ -41,7 +41,7 @@ export function postMultipart<R>(
   file: Blob,
   fileName: string,
   fields: Record<string, string>,
-  schema: ZodType<R, ZodTypeDef, unknown>,
+  schema: ZodType<R>,
   onProgress: (fraction: number) => void,
   signal?: AbortSignal,
 ): Promise<R> {
@@ -78,7 +78,7 @@ export function postMultipart<R>(
 export function multipartTransport<R>(
   url: string,
   fields: Record<string, string>,
-  schema: ZodType<R, ZodTypeDef, unknown>,
+  schema: ZodType<R>,
 ): UploadTransport<R> {
   const results = new Map<string, R>();
   const names = new Map<string, string>();

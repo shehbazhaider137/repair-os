@@ -20,7 +20,7 @@ import {
   type SessionListItem,
 } from '@repairos/contracts';
 import { useQuery } from '@tanstack/react-query';
-import type { ZodType, ZodTypeDef } from 'zod';
+import type { ZodType } from 'zod';
 import { z } from 'zod';
 import { ApiRequestError, apiFetch, isApiRequestError, isServiceUnavailable, responseMeta } from './api';
 import { isOwner } from './flags';
@@ -33,7 +33,7 @@ export function failureCode(err: unknown): string | null {
 }
 
 /** POST JSON to a Better Auth (or RepairOS user-level) route; failures become ApiRequestError with the body's code. */
-export async function authCall<T>(path: string, body: unknown, schema: ZodType<T, ZodTypeDef, unknown>): Promise<T> {
+export async function authCall<T>(path: string, body: unknown, schema: ZodType<T>): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {

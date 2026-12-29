@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IsoDateTime } from './common';
 import { DEVICE_TYPES } from './device-catalogue';
 import { barcodeSpreadsheetProblem } from './inventory-helpers';
@@ -81,18 +81,23 @@ export function normaliseCsvHeader(h: string): string {
 export const ProductCsvTarget = z.union([z.enum(PRODUCT_CSV_COLUMNS), z.literal('IGNORE'), z.literal('EXPORT_ONLY')]);
 export type ProductCsvTarget = z.infer<typeof ProductCsvTarget>;
 
+/**
+ * The mapping's shape only, without the "matched twice" / required-column rules (zod 3's `ProductCsvMapping.innerType()`;
+ * a zod 4 refinement is part of the schema, so the shape is its own export).
+ */
+export const ProductCsvMappingShape = z.array(z.strictObject({ index: z.number().int().min(0), header: z.string(), target: ProductCsvTarget }));
+
 /** One file column → a RepairOS field (or Ignore). `index` is the 0-based column position in the file. */
-export const ProductCsvMapping = z
-  .array(z.object({ index: z.number().int().min(0), header: z.string(), target: ProductCsvTarget }).strict())
+export const ProductCsvMapping = ProductCsvMappingShape
   .superRefine((cols, ctx) => {
     const used = new Map<string, number>();
     cols.forEach((c, i) => {
       if (c.target === 'IGNORE' || c.target === 'EXPORT_ONLY') return;
-      if (used.has(c.target)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [i, 'target'], message: `Two columns are matched to ${c.target}` });
+      if (used.has(c.target)) ctx.addIssue({ code: 'custom', path: [i, 'target'], message: `Two columns are matched to ${c.target}` });
       used.set(c.target, i);
     });
     for (const req of PRODUCT_CSV_REQUIRED_COLUMNS) {
-      if (!used.has(req)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [], message: `Match a column to ${req === 'name' ? 'Name' : 'Price'} to continue` });
+      if (!used.has(req)) ctx.addIssue({ code: 'custom', path: [], message: `Match a column to ${req === 'name' ? 'Name' : 'Price'} to continue` });
     }
   });
 export type ProductCsvMapping = z.infer<typeof ProductCsvMapping>;

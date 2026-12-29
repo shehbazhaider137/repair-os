@@ -1,5 +1,5 @@
 import { getCountryCallingCode, parsePhoneNumberFromString } from 'libphonenumber-js';
-import { z } from 'zod';
+import { z } from './zod';
 import type { CountryCode } from './markets';
 
 /**
@@ -161,23 +161,23 @@ export interface CountryFields {
  */
 export function checkCountryFields(value: CountryFields, country: CountryCode, ctx: z.RefinementCtx): void {
   if (value.phone && normalizePhone(value.phone, country) === null) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['phone'], message: 'Enter a valid phone number' });
+    ctx.addIssue({ code: 'custom', path: ['phone'], message: 'Enter a valid phone number' });
   }
   if (value.postcode && normalizePostcode(value.postcode, country) === null) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       path: ['postcode'],
       message: `Enter a valid ${POSTCODE_LABELS[country].toLowerCase()}`,
     });
   }
   if (value.region && normalizeRegion(value.region, country) === null) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       path: ['region'],
       message: `Choose a valid ${REGION_LABELS[country].toLowerCase()}`,
     });
   }
   if (value.timezone && normalizeTimezone(value.timezone, country) === null) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['timezone'], message: 'Choose a time zone from the list' });
+    ctx.addIssue({ code: 'custom', path: ['timezone'], message: 'Choose a time zone from the list' });
   }
 }

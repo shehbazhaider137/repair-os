@@ -46,6 +46,7 @@ import {
   type IssueCode,
   type PartChargeMode,
   type TaxClass,
+  toValidationIssues,
 } from '@repairos/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
@@ -215,7 +216,7 @@ function ServiceForm({
   const submit = () => {
     const schema = service ? UpdateServiceInput : CreateServiceInput;
     const parsed = schema.safeParse(service ? { ...fields, version: service.version } : fields);
-    const local: Record<string, string> = parsed.success ? {} : issuesToMap(parsed.error.issues);
+    const local: Record<string, string> = parsed.success ? {} : issuesToMap(toValidationIssues(parsed.error.issues));
     if (priceMinor === null) local['price.amountMinor'] = 'Enter a price';
     setErrors(local);
     if (Object.keys(local).length === 0) save.mutate();
@@ -454,7 +455,7 @@ function PartForm({ part, onClose }: { part: Product | null; onClose: () => void
   const submit = () => {
     const schema = part ? UpdateProductInput : CreateProductInput;
     const parsed = schema.safeParse(part ? { ...fields, version: part.version } : fields);
-    const local: Record<string, string> = parsed.success ? {} : issuesToMap(parsed.error.issues);
+    const local: Record<string, string> = parsed.success ? {} : issuesToMap(toValidationIssues(parsed.error.issues));
     if (priceMinor === null) local['price.amountMinor'] = 'Enter a price';
     setErrors(local);
     if (Object.keys(local).length === 0) save.mutate();
