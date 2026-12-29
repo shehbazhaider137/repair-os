@@ -17,6 +17,7 @@ import {
   type ProductCsvCellMessage,
   type ProductCsvColumn,
   ProductCsvMapping,
+  ProductCsvMappingShape,
   type ProductCsvValue,
   productCsvMoney,
   type ProductImportCommitResponse,
@@ -271,7 +272,7 @@ export class ProductCsvService {
     } catch {
       throw apiError('IMPORT_MAPPING_INVALID', {}, 'The column matching could not be read. Match the columns again.');
     }
-    const shape = ProductCsvMapping.innerType().safeParse(json);
+    const shape = ProductCsvMappingShape.safeParse(json);
     if (!shape.success) throw apiError('IMPORT_MAPPING_INVALID', {}, 'The column matching could not be read. Match the columns again.');
     const p = ProductCsvMapping.safeParse(shape.data);
     if (!p.success) throw apiError('IMPORT_MAPPING_INVALID', {}, p.error.issues[0]?.message ? `${p.error.issues[0].message}.` : undefined);

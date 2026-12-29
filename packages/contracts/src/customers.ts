@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import {
   CursorQuery,
   EmailAddress,
@@ -160,7 +160,7 @@ export const TCPA_VERBAL_SMS_WARNING =
  * `note` ≤ 200. The server sets the timestamp and the recording staff member.
  */
 export const ConsentChangeInput = z
-  .object({
+  .strictObject({
     channel: ConsentChannel,
     /** Staff record MARKETING consent only; SERVICE history is written by the system (opt-out flags). */
     purpose: z.literal('MARKETING').default('MARKETING'),
@@ -168,10 +168,9 @@ export const ConsentChangeInput = z
     source: StaffConsentSource.optional(),
     note: optionalText(200),
   })
-  .strict()
   .superRefine((v, ctx) => {
     if (v.state === 'GRANTED' && !v.source) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['source'], message: 'Choose how consent was given' });
+      ctx.addIssue({ code: 'custom', path: ['source'], message: 'Choose how consent was given' });
     }
   })
   .transform((v) => ({ ...v, source: v.source ?? ('CUSTOMER_REQUEST' as StaffConsentSource) }));
@@ -256,7 +255,7 @@ export function effectiveConsentChanges<T extends { channel: ConsentChannel; sta
  * `marketingSms/Email/WhatsappAt`. Not audited (own history). Works on archived customers.
  * Errors: 400 VALIDATION_FAILED, 404 NOT_FOUND (incl. erased).
  */
-export const AppendConsentsInput = z.object({ changes: ConsentChanges.refine((c) => c.length >= 1, 'Change at least one channel') }).strict();
+export const AppendConsentsInput = z.strictObject({ changes: ConsentChanges.refine((c) => c.length >= 1, 'Change at least one channel') });
 export type AppendConsentsInput = z.input<typeof AppendConsentsInput>;
 
 /**
@@ -273,14 +272,13 @@ export type ConsentHistoryResponse = z.infer<typeof ConsentHistoryResponse>;
  * `isWhatsapp` (none flagged → the primary). `id` (update only) keeps an existing phone row.
  */
 export const CustomerPhoneInput = z
-  .object({
+  .strictObject({
     id: z.string().min(1).optional(),
     number: z.string().trim().min(1, 'Enter a phone number').max(32),
     label: PhoneLabel.default('MOBILE'),
     isPrimary: z.boolean().optional(),
     isWhatsapp: z.boolean().optional(),
-  })
-  .strict();
+  });
 export type CustomerPhoneInput = z.input<typeof CustomerPhoneInput>;
 
 const PhonesInput = z
@@ -288,10 +286,10 @@ const PhonesInput = z
   .max(MAX_CUSTOMER_PHONES, `Add up to ${MAX_CUSTOMER_PHONES} phone numbers`)
   .superRefine((phones, ctx) => {
     if (phones.filter((p) => p.isPrimary).length > 1) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Choose one primary number' });
+      ctx.addIssue({ code: 'custom', message: 'Choose one primary number' });
     }
     if (phones.filter((p) => p.isWhatsapp).length > 1) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Choose one WhatsApp number' });
+      ctx.addIssue({ code: 'custom', message: 'Choose one WhatsApp number' });
     }
   });
 
@@ -357,10 +355,9 @@ export function customerRecordIssues(c: CustomerRecordLike): { path: string[]; m
  * Not audited. Errors: 400 VALIDATION_FAILED.
  */
 export const CreateCustomerInput = z
-  .object({ ...customerFields, consents: ConsentChanges.default([]) })
-  .strict()
+  .strictObject({ ...customerFields, consents: ConsentChanges.default([]) })
   .superRefine((v, ctx) => {
-    for (const i of customerRecordIssues(v)) ctx.addIssue({ code: z.ZodIssueCode.custom, ...i });
+    for (const i of customerRecordIssues(v)) ctx.addIssue({ code: 'custom', ...i });
   });
 export type CreateCustomerInput = z.input<typeof CreateCustomerInput>;
 
@@ -384,11 +381,11 @@ function normalizePhones(
   phones.forEach((p, i) => {
     const e164 = normalizePhone(p.number, country);
     if (!e164) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['phones', i, 'number'], message: 'Enter a valid phone number' });
+      ctx.addIssue({ code: 'custom', path: ['phones', i, 'number'], message: 'Enter a valid phone number' });
       return;
     }
     if (seen.has(e164)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['phones', i, 'number'], message: 'This number is already listed' });
+      ctx.addIssue({ code: 'custom', path: ['phones', i, 'number'], message: 'This number is already listed' });
       return;
     }
     seen.add(e164);
@@ -435,7 +432,9 @@ const clearable = (max: number) =>
     .max(max)
     .nullable()
     .optional()
-    .transform((v) => (v === undefined ? undefined : v ? v : null));
+    .transform((v) => (v === undefined ? undefined : v ? v : null))
+    // Optional output key, as in zod 3 (zod 4 types `.optional().transform()` as required).
+    .optional();
 
 /**
  * PATCH /api/customers/:id · permission `customers.manage` → 200 `CustomerDetail`. Parse with
@@ -445,7 +444,7 @@ const clearable = (max: number) =>
  * Not audited (CU3.3). Errors: 400 VALIDATION_FAILED, 404 NOT_FOUND (incl. erased), 409 STALE_RECORD.
  */
 export const UpdateCustomerInput = z
-  .object({
+  .strictObject({
     version: RecordVersion,
     kind: CustomerKind.optional(),
     firstName: clearable(60),
@@ -455,7 +454,8 @@ export const UpdateCustomerInput = z
     email: z
       .union([z.literal(''), z.null(), EmailAddress])
       .optional()
-      .transform((v) => (v === undefined ? undefined : v ? v : null)),
+      .transform((v) => (v === undefined ? undefined : v ? v : null))
+      .optional(),
     phones: PhonesInput.optional(),
     addressLine1: clearable(120),
     addressLine2: clearable(120),
@@ -469,8 +469,7 @@ export const UpdateCustomerInput = z
     serviceOptOutEmail: z.boolean().optional(),
     serviceOptOutWhatsapp: z.boolean().optional(),
     consents: ConsentChanges.optional(),
-  })
-  .strict();
+  });
 export type UpdateCustomerInput = z.input<typeof UpdateCustomerInput>;
 
 export function updateCustomerSchema(country: CountryCode) {
@@ -589,7 +588,7 @@ export const CustomerListQuery = z
     limit: PageSizeQuery,
   })
   .refine((v) => !v.createdFrom || !v.createdTo || v.createdTo >= v.createdFrom, {
-    message: 'End date must be on or after start date',
+    error: 'End date must be on or after start date',
     path: ['createdTo'],
   });
 export type CustomerListQuery = z.infer<typeof CustomerListQuery>;
@@ -619,7 +618,7 @@ export const DuplicateCheckQuery = z
     email: z.string().trim().max(254).optional(),
     excludeId: IdParam.optional(),
   })
-  .refine((v) => !!v.phone || !!v.email, { message: 'Give a phone or an email', path: ['phone'] });
+  .refine((v) => !!v.phone || !!v.email, { error: 'Give a phone or an email', path: ['phone'] });
 export type DuplicateCheckQuery = z.infer<typeof DuplicateCheckQuery>;
 
 export const DuplicateMatch = z.object({
@@ -719,7 +718,7 @@ export const CustomerExport = z.object({
       statusHistory: z.array(z.object({ status: z.string(), at: IsoDateTime })),
       issues: z.array(z.string()),
       description: z.string().nullable(),
-      checklist: z.record(z.string()),
+      checklist: z.record(z.string(), z.string()),
       accessories: z.array(z.string()),
       estimate: z.object({ amountMinor: z.number().int(), currency: z.string() }).nullable(),
       /** Kept for existing readers: the CUSTOMER-visible subset of `notes`. */
@@ -768,12 +767,11 @@ export function customerExportFilename(customerId: string, localDate: string): s
  * Captions are redacted by the A11-b rule. Unflagged device photos are kept by default.
  */
 export const EraseCustomerInput = z
-  .object({
-    confirm: z.literal('ERASE', { errorMap: () => ({ message: 'Type ERASE to confirm' }) }),
+  .strictObject({
+    confirm: z.literal('ERASE', { error: 'Type ERASE to confirm' }),
     /** "Also delete all {n} other photos" (unticked by default). Sprint 3. */
     deleteAllPhotos: z.boolean().optional(),
-  })
-  .strict();
+  });
 export type EraseCustomerInput = z.infer<typeof EraseCustomerInput>;
 
 export const EraseCustomerResponse = z.object({

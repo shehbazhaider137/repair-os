@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IdParam, IsoDateTime, LocalDate, UserRef } from './common';
 import { DeviceType } from './devices';
 import { CountryCode, CurrencyCode } from './markets';
@@ -338,7 +338,7 @@ export const ReportMeta = z.object({
   /** "Generated … by Sara K." (print, PV1). */
   generatedBy: z.string(),
   /** The filters applied, as sent (ids, codes): for the print header and CSV name; never free text beyond the query. */
-  filters: z.record(z.union([z.string(), z.number(), z.boolean()])),
+  filters: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
   definitionVersion: z.number().int(),
   /** Cost columns are present (the viewer has `inventory.view_cost`). */
   includesCost: z.boolean(),

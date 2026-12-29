@@ -283,7 +283,7 @@ const DraftSchema = z.object({
   idempotencyKey: z.string(),
   /** A passcode was entered and dropped: ask for it again. */
   hadSecret: z.boolean(),
-  state: z.record(z.unknown()),
+  state: z.record(z.string(), z.unknown()),
 });
 export type CheckInDraft = Omit<z.infer<typeof DraftSchema>, 'state'> & { state: CheckInState };
 

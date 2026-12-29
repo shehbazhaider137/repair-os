@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { isoDateTime, z } from './zod';
 
 /*
  * Sprint 7 onboarding, in-app help, support, What's new / announcements, feature flags and usage data (story §4, §6.2,
@@ -6,7 +6,7 @@ import { z } from 'zod';
  * the accounts / beta-ops API branch. Flags, membership fields and usage data now come from beta.ts / shops.ts.
  */
 
-const IsoDateTime = z.string().datetime({ offset: true });
+const IsoDateTime = isoDateTime({ offset: true });
 
 // ---------- getting started (OB1, contract ask 13) ----------
 

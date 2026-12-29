@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IsoDateTime } from './common';
 import { SignedFileUrl } from './attachments';
 import { CurrencyCode } from './markets';
@@ -212,7 +212,7 @@ export type PublicStatusPage = z.infer<typeof PublicStatusPage>;
  * reloads to the latest), 409 QUOTE_NOT_PENDING (latest revision decided meanwhile / expired / ticket closed), 429.
  */
 export const PublicDecisionInput = z
-  .object({
+  .strictObject({
     decision: QuoteDecisionValue,
     /** "I approve this repair for {total} and accept the terms" (required to approve). */
     accept: z.boolean().optional(),
@@ -221,13 +221,12 @@ export const PublicDecisionInput = z
     /** From the link's `?v=` (PUBLIC_LINK_VIA_CODES key). */
     via: z.enum(['s', 'w', 'e', 'p', 'c']).optional(),
   })
-  .strict()
   .superRefine((v, ctx) => {
     if (v.decision === 'APPROVED' && v.accept !== true) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['accept'], message: 'Tick the box to approve the quote' });
+      ctx.addIssue({ code: 'custom', path: ['accept'], message: 'Tick the box to approve the quote' });
     }
     if (v.decision === 'APPROVED' && v.reason) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['reason'], message: 'A reason is only for declining' });
+      ctx.addIssue({ code: 'custom', path: ['reason'], message: 'A reason is only for declining' });
     }
   });
 export type PublicDecisionInput = z.input<typeof PublicDecisionInput>;
@@ -261,7 +260,7 @@ export const LIST_UNSUBSCRIBE_POST_VALUE = 'List-Unsubscribe=One-Click';
  * active token (old link → 404 "This link is no longer valid"); a new one is created on next use. Timeline
  * `public_link_revoked`, audit `public_link.revoked`. Errors: 404.
  */
-export const PublicLinkResponse = z.object({ url: z.string().url(), createdNew: z.boolean(), expiresAt: IsoDateTime.nullable() });
+export const PublicLinkResponse = z.object({ url: z.url(), createdNew: z.boolean(), expiresAt: IsoDateTime.nullable() });
 export type PublicLinkResponse = z.infer<typeof PublicLinkResponse>;
 export const ResetPublicLinkResponse = z.object({ revoked: z.boolean() });
 export type ResetPublicLinkResponse = z.infer<typeof ResetPublicLinkResponse>;

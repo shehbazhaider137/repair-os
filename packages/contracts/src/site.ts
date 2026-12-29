@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { isoDateTime, z } from './zod';
 import { PriceRegion } from './billing';
 import { CountryCode } from './markets';
 import { Role } from './roles';
@@ -67,7 +67,7 @@ export const SignupConfigResponse = z.object({
   mode: SignupMode,
   /** Flag `site.earlyAccess`: show "Request early access" when there is no code. */
   earlyAccess: z.boolean(),
-  supportEmail: z.string().email().optional(),
+  supportEmail: z.email().optional(),
 });
 export type SignupConfigResponse = z.infer<typeof SignupConfigResponse>;
 
@@ -90,7 +90,7 @@ export const PilotCodeSchema = z
   .string()
   .transform(normalizePilotCode)
   .refine((v) => PILOT_CODE_PATTERN.test(v), {
-    message: 'Enter the code we sent you, like ABCD-1234.',
+    error: 'Enter the code we sent you, like ABCD-1234.',
   });
 
 /** POST /api/pilot-codes/check · public, rate limited 10/IP/hour. */
@@ -326,15 +326,15 @@ export const ChangelogEntryFrontmatter = z
     /** Help article slug. */
     help: z.string().optional(),
     banner: z.boolean().default(false),
-    startsAt: z.string().datetime().optional(),
-    endsAt: z.string().datetime().optional(),
+    startsAt: isoDateTime().optional(),
+    endsAt: isoDateTime().optional(),
     severity: z.enum(['info', 'warning']).default('info'),
   })
   .refine(
     (e) =>
       !e.banner || (e.startsAt !== undefined && e.endsAt !== undefined && e.startsAt < e.endsAt),
     {
-      message: 'A banner needs startsAt before endsAt',
+      error: 'A banner needs startsAt before endsAt',
     },
   );
 export type ChangelogEntryFrontmatter = z.infer<typeof ChangelogEntryFrontmatter>;

@@ -36,7 +36,7 @@ export interface ImportJob {
   op: 'run' | 'undo';
 }
 
-/** BullMQ queue of import jobs (processed by the API process itself, ImportWorker; apps/worker's sweeper adds to it). */
+/** BullMQ queue of import jobs (apps/worker consumes it; the API only with IMPORT_CONSUMER=api; the sweeper adds to it). */
 export const IMPORT_QUEUE = IMPORT_QUEUE_NAME;
 export const IMPORT_JOB = IMPORT_JOB_NAME;
 

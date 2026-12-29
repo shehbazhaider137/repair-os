@@ -104,9 +104,15 @@ export function verifySignedCookie(raw: string | undefined, secret: string): str
 
 /**
  * The session, its user and memberships when this request is the routine case (valid signed cookie, live session, not
- * due for a refresh); null means "ask Better Auth".
+ * due for a refresh); null means "ask Better Auth". `withBilling` (PERF-11): also the active shop's billing snapshot.
  */
-export async function fastSession(auth: Auth, base: PrismaClient, headers: IncomingHttpHeaders, now = Date.now()): Promise<SessionAuth | null> {
+export async function fastSession(
+  auth: Auth,
+  base: PrismaClient,
+  headers: IncomingHttpHeaders,
+  now = Date.now(),
+  opts: { withBilling?: boolean } = {},
+): Promise<SessionAuth | null> {
   const header = headers.cookie;
   if (typeof header !== 'string' || header.length === 0) return null;
   const cfg = await fastPathConfig(auth);
@@ -116,7 +122,7 @@ export async function fastSession(auth: Auth, base: PrismaClient, headers: Incom
   if (cookies.has(cfg.sessionDataCookie)) return null;
   const token = verifySignedCookie(cookies.get(cfg.sessionCookie), cfg.secret);
   if (!token) return null;
-  const found = await sessionWithMemberships(base, token);
+  const found = await sessionWithMemberships(base, token, opts);
   if (!found) return null;
   const expiresAt = found.session.expiresAt.getTime();
   if (!(expiresAt > now)) return null;

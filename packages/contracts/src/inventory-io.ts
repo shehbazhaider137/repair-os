@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { LabelSize } from './print';
 import { ProductImportExistingMode } from './product-csv';
 
@@ -16,12 +16,11 @@ import { ProductImportExistingMode } from './product-csv';
  * PO/receipt (or another shop's) → 404.
  */
 export const ReceiptLabelsInput = z
-  .object({
+  .strictObject({
     labelSize: LabelSize.optional(),
     /** Omitted → per product: on for accessories, off for parts (as `ProductLabelsInput`). */
     showPrice: z.boolean().optional(),
-  })
-  .strict();
+  });
 export type ReceiptLabelsInput = z.infer<typeof ReceiptLabelsInput>;
 
 /**

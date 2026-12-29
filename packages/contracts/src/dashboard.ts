@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IsoDateTime } from './common';
 import { DashboardSales } from './sales';
 import { TicketCounts, TicketListItem } from './tickets';
@@ -127,7 +127,7 @@ export const SKIPPABLE_ITEMS: readonly GettingStartedItemKey[] = GETTING_STARTED
  * DELETE /api/onboarding/skips/:itemKey → 204. 400 ITEM_NOT_SKIPPABLE for shop_details / subscribe.
  * POST /api/onboarding/tour-opened → 204: marks `watch_tour` done for the shop.
  */
-export const OnboardingSkipInput = z.object({ itemKey: GettingStartedItemKey }).strict();
+export const OnboardingSkipInput = z.strictObject({ itemKey: GettingStartedItemKey });
 export type OnboardingSkipInput = z.infer<typeof OnboardingSkipInput>;
 
 /**

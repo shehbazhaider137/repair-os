@@ -32,6 +32,7 @@ import {
   reportCsvFileName,
   type SalesReportQuery,
   visibleCsvColumns,
+  validationIssues,
 } from '@repairos/contracts';
 import { ReportTimeoutError, reportTx } from '@repairos/db';
 import type { Response } from 'express';
@@ -52,7 +53,7 @@ export function isReportKey(k: string): k is ReportKey {
 function parseQuery(key: ReportKey, raw: unknown): unknown {
   const schema = REPORT_QUERY_SCHEMAS[key] as { safeParse(v: unknown): { success: true; data: unknown } | { success: false; error: { issues: { path: (string | number)[]; message: string }[] } } };
   const r = schema.safeParse(raw ?? {});
-  if (!r.success) throw validationFailed(r.error.issues.map((i) => ({ path: i.path, message: i.message })));
+  if (!r.success) throw validationFailed(validationIssues(r.error));
   const q = r.data as { from?: string; to?: string };
   if (q.from && q.to) {
     const bad = checkReportRange(q.from, q.to);

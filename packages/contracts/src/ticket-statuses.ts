@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IsoDateTime } from './common';
 import type { ApiErrorCode } from './errors';
 import { COLLECT_NOT_READY_MESSAGE } from './errors';
@@ -111,14 +111,13 @@ export type TicketStatusListResponse = z.infer<typeof TicketStatusListResponse>;
  * Errors: 400 VALIDATION_FAILED, 409 STATUS_NAME_TAKEN (case-insensitive), 409 STATUS_LIMIT_REACHED (20).
  */
 export const CreateTicketStatusInput = z
-  .object({
+  .strictObject({
     name: StatusName,
     category: StatusCategory,
     colour: StatusColour,
     notifyCustomer: z.boolean().default(false),
     requiresNote: z.boolean().default(false),
-  })
-  .strict();
+  });
 export type CreateTicketStatusInput = z.input<typeof CreateTicketStatusInput>;
 
 /**
@@ -131,7 +130,7 @@ export type CreateTicketStatusInput = z.input<typeof CreateTicketStatusInput>;
  * 409 LAST_VISIBLE_STATUS (would leave OPEN or READY with no visible status).
  */
 export const UpdateTicketStatusInput = z
-  .object({
+  .strictObject({
     name: StatusName.optional(),
     category: StatusCategory.optional(),
     colour: StatusColour.optional(),
@@ -139,7 +138,6 @@ export const UpdateTicketStatusInput = z
     isHidden: z.boolean().optional(),
     requiresNote: z.boolean().optional(),
   })
-  .strict()
   .refine((v) => Object.keys(v).length > 0, 'Change at least one field');
 export type UpdateTicketStatusInput = z.infer<typeof UpdateTicketStatusInput>;
 
@@ -150,9 +148,8 @@ export type UpdateTicketStatusInput = z.infer<typeof UpdateTicketStatusInput>;
  * Errors: 400 VALIDATION_FAILED (missing, unknown or repeated ids).
  */
 export const ReorderTicketStatusesInput = z
-  .object({ ids: z.array(z.string().min(1)).min(1).max(MAX_TICKET_STATUSES) })
-  .strict()
-  .refine((v) => new Set(v.ids).size === v.ids.length, { message: 'Each status once', path: ['ids'] });
+  .strictObject({ ids: z.array(z.string().min(1)).min(1).max(MAX_TICKET_STATUSES) })
+  .refine((v) => new Set(v.ids).size === v.ids.length, { error: 'Each status once', path: ['ids'] });
 export type ReorderTicketStatusesInput = z.infer<typeof ReorderTicketStatusesInput>;
 
 export const TICKET_STATUS_PATHS = {

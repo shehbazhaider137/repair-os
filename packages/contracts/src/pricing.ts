@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { CursorQuery, IdParam, IsoDateTime, OptionalQueryBoolean, RecordVersion, queryList } from './common';
 import { DEVICE_TYPES } from './device-catalogue';
 import { CurrencyCode } from './markets';
@@ -63,10 +63,9 @@ export function matchesAllWords(searchText: string, q: string): boolean {
  * shop currency (API: 400 VALIDATION_FAILED at `[field, "currency"]`). Entered in the shop's display mode.
  */
 export const PriceInput = z
-  .object({ amountMinor: MinorAmount.max(MAX_UNIT_PRICE_MINOR, 'Use 1,000,000 or less'), currency: CurrencyCode })
-  .strict()
+  .strictObject({ amountMinor: MinorAmount.max(MAX_UNIT_PRICE_MINOR, 'Use 1,000,000 or less'), currency: CurrencyCode })
   .refine((m) => !WHOLE_UNIT_CURRENCIES.includes(m.currency) || m.amountMinor % 100 === 0, {
-    message: 'Use a whole amount',
+    error: 'Use a whole amount',
     path: ['amountMinor'],
   });
 export type PriceInput = z.infer<typeof PriceInput>;
@@ -74,7 +73,7 @@ export type PriceInput = z.infer<typeof PriceInput>;
 /** "Applies to" fields. null = any. A model needs a type and a brand. */
 const appliesToRule = (v: { deviceType?: string | null; brand?: string | null; model?: string | null }, ctx: z.RefinementCtx) => {
   if (v.model && (!v.deviceType || !v.brand)) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['model'], message: 'Choose a device type and brand for a model' });
+    ctx.addIssue({ code: 'custom', path: ['model'], message: 'Choose a device type and brand for a model' });
   }
 };
 
@@ -141,7 +140,7 @@ const productFields = {
  * Kind is PART. Audits `product.created`. Errors: 400 VALIDATION_FAILED, 403 FORBIDDEN, 409 PRODUCT_SKU_TAKEN
  * (case-insensitive, archived parts included).
  */
-export const CreateProductInput = z.object(productFields).strict().superRefine(appliesToRule);
+export const CreateProductInput = z.strictObject(productFields).superRefine(appliesToRule);
 export type CreateProductInput = z.input<typeof CreateProductInput>;
 
 /**
@@ -154,7 +153,7 @@ export type CreateProductInput = z.input<typeof CreateProductInput>;
  * old lines and skipped when a service that links them is added. Errors: 404; restore → 409 PRODUCT_SKU_TAKEN.
  */
 export const UpdateProductInput = z
-  .object({
+  .strictObject({
     version: RecordVersion,
     name: productFields.name.optional(),
     sku: Sku.optional(),
@@ -165,7 +164,6 @@ export const UpdateProductInput = z
     brand: optionalText(40).optional(),
     model: optionalText(60).optional(),
   })
-  .strict()
   .superRefine(appliesToRule);
 export type UpdateProductInput = z.input<typeof UpdateProductInput>;
 
@@ -249,8 +247,7 @@ export const Service = z.object({
 export type Service = z.infer<typeof Service>;
 
 const ServicePartInput = z
-  .object({ productId: IdParam, quantity: z.number().int().min(1).max(99).default(1), chargeMode: PartChargeMode.default('INCLUDED') })
-  .strict();
+  .strictObject({ productId: IdParam, quantity: z.number().int().min(1).max(99).default(1), chargeMode: PartChargeMode.default('INCLUDED') });
 
 const ServicePartsInput = z
   .array(ServicePartInput)
@@ -282,12 +279,11 @@ const serviceFields = {
  * `{appliesTo}`, response `issues[0].path = ["name"]` and the existing id in `message` link), 409 SERVICE_CODE_TAKEN.
  */
 export const CreateServiceInput = z
-  .object(serviceFields)
-  .strict()
+  .strictObject(serviceFields)
   .superRefine((v, ctx) => {
     appliesToRule(v, ctx);
     if (v.taxClass === 'EXEMPT' && v.taxRateId) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['taxRateId'], message: 'Exempt services have no tax rate' });
+      ctx.addIssue({ code: 'custom', path: ['taxRateId'], message: 'Exempt services have no tax rate' });
     }
   });
 export type CreateServiceInput = z.input<typeof CreateServiceInput>;
@@ -302,7 +298,7 @@ export type CreateServiceInput = z.input<typeof CreateServiceInput>;
  * twin now exists. Idempotent (already archived/active → 200).
  */
 export const UpdateServiceInput = z
-  .object({
+  .strictObject({
     version: RecordVersion,
     code: ServiceCode.nullable().optional(),
     name: serviceFields.name.optional(),
@@ -318,7 +314,6 @@ export const UpdateServiceInput = z
     parts: ServicePartsInput.optional(),
     notes: optionalText(500).optional(),
   })
-  .strict()
   .superRefine(appliesToRule)
   .refine((v) => Object.keys(v).some((k) => k !== 'version'), 'Nothing to update');
 export type UpdateServiceInput = z.input<typeof UpdateServiceInput>;

@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IsoDateTime, LocalDate, Reason, daysInRange } from './common';
 import { Role } from './roles';
 import { StaffStatus } from './staff';
@@ -74,10 +74,10 @@ export const TIMECLOCK_PATHS = {
 
 const dateRange = <T extends { from: string; to: string }>(v: T, ctx: z.RefinementCtx) => {
   if (v.to < v.from) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['to'], message: 'End date must be on or after start date' });
+    ctx.addIssue({ code: 'custom', path: ['to'], message: 'End date must be on or after start date' });
   } else if (daysInRange(v.from, v.to) > MAX_TIMESHEET_RANGE_DAYS) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       path: ['to'],
       message: `Choose a range of ${MAX_TIMESHEET_RANGE_DAYS} days or fewer`,
     });
@@ -182,9 +182,9 @@ const entryTimes = (v: { clockInAt?: string; clockOutAt?: string }, ctx: z.Refin
   if (!v.clockInAt || !v.clockOutAt) return;
   const minutes = (Date.parse(v.clockOutAt) - Date.parse(v.clockInAt)) / 60_000;
   if (minutes <= 0) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['clockOutAt'], message: 'Clock-out must be after clock-in' });
+    ctx.addIssue({ code: 'custom', path: ['clockOutAt'], message: 'Clock-out must be after clock-in' });
   } else if (minutes > MAX_ENTRY_MINUTES) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['clockOutAt'], message: 'An entry can be at most 24 hours' });
+    ctx.addIssue({ code: 'custom', path: ['clockOutAt'], message: 'An entry can be at most 24 hours' });
   }
 };
 
@@ -195,8 +195,7 @@ const entryTimes = (v: { clockInAt?: string; clockOutAt?: string }, ctx: z.Refin
  * Errors: 400 VALIDATION_FAILED, 403 FORBIDDEN, 404 NOT_FOUND (user not in shop), 409 TIME_ENTRY_OVERLAP.
  */
 export const CreateTimeEntryInput = z
-  .object({ userId: z.string().min(1), clockInAt: IsoDateTime, clockOutAt: IsoDateTime, reason: Reason })
-  .strict()
+  .strictObject({ userId: z.string().min(1), clockInAt: IsoDateTime, clockOutAt: IsoDateTime, reason: Reason })
   .superRefine(entryTimes);
 export type CreateTimeEntryInput = z.infer<typeof CreateTimeEntryInput>;
 
@@ -208,10 +207,9 @@ export type CreateTimeEntryInput = z.infer<typeof CreateTimeEntryInput>;
  * 409 TIME_ENTRY_OVERLAP.
  */
 export const UpdateTimeEntryInput = z
-  .object({ clockInAt: IsoDateTime.optional(), clockOutAt: IsoDateTime.optional(), reason: Reason })
-  .strict()
+  .strictObject({ clockInAt: IsoDateTime.optional(), clockOutAt: IsoDateTime.optional(), reason: Reason })
   .refine((v) => v.clockInAt !== undefined || v.clockOutAt !== undefined, {
-    message: 'Change the clock-in or clock-out time',
+    error: 'Change the clock-in or clock-out time',
     path: ['clockInAt'],
   })
   .superRefine(entryTimes);
@@ -222,7 +220,7 @@ export type UpdateTimeEntryInput = z.infer<typeof UpdateTimeEntryInput>;
  * Hard delete; audits `time_entry.deleted` with the before snapshot + reason.
  * Errors: 400 VALIDATION_FAILED, 403 FORBIDDEN, 404 NOT_FOUND.
  */
-export const DeleteTimeEntryInput = z.object({ reason: Reason }).strict();
+export const DeleteTimeEntryInput = z.strictObject({ reason: Reason });
 export type DeleteTimeEntryInput = z.infer<typeof DeleteTimeEntryInput>;
 
 /** "7h 52m" (whole minutes). */

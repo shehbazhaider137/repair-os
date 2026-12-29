@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { SearchInvoiceResult } from './sales';
 import { IsoDateTime, QueryBoolean, SearchText } from './common';
 import { CustomerKind } from './customers';

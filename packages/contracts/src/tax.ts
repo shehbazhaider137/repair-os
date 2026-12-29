@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IsoDateTime, QueryBoolean } from './common';
 import { TaxAppliesTo } from './markets';
 
@@ -40,7 +40,7 @@ export function formatRate(rateMilliPct: number, locale = 'en-US'): string {
 export const RatePercentInput = z.string().transform((s, ctx) => {
   const v = parseRatePercent(s);
   if (v === null) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Enter a rate from 0 to 100 with up to 3 decimals' });
+    ctx.addIssue({ code: 'custom', message: 'Enter a rate from 0 to 100 with up to 3 decimals', continue: true });
     return z.NEVER;
   }
   return v;
@@ -92,20 +92,19 @@ export type TaxRateListResponse = z.infer<typeof TaxRateListResponse>;
  * 409 TAX_RATE_NAME_TAKEN (case-insensitive among non-archived rates).
  */
 export const CreateTaxRateInput = z
-  .object({
+  .strictObject({
     name: TaxRateName,
     rateMilliPct: RateMilliPct,
     appliesTo: TaxAppliesTo,
     isDefaultGoods: z.literal(true).optional(),
     isDefaultServices: z.literal(true).optional(),
   })
-  .strict()
   .superRefine((v, ctx) => {
     if (v.isDefaultGoods && !canBeDefaultFor(v.appliesTo, 'goods')) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['isDefaultGoods'], message: 'A services rate can’t be the goods default' });
+      ctx.addIssue({ code: 'custom', path: ['isDefaultGoods'], message: 'A services rate can’t be the goods default' });
     }
     if (v.isDefaultServices && !canBeDefaultFor(v.appliesTo, 'services')) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['isDefaultServices'], message: 'A goods rate can’t be the services default' });
+      ctx.addIssue({ code: 'custom', path: ['isDefaultServices'], message: 'A goods rate can’t be the services default' });
     }
   });
 export type CreateTaxRateInput = z.infer<typeof CreateTaxRateInput>;
@@ -119,14 +118,13 @@ export type CreateTaxRateInput = z.infer<typeof CreateTaxRateInput>;
  * 409 TAX_RATE_IS_DEFAULT (changing `appliesTo` would make the current default incompatible).
  */
 export const UpdateTaxRateInput = z
-  .object({
+  .strictObject({
     name: TaxRateName.optional(),
     rateMilliPct: RateMilliPct.optional(),
     appliesTo: TaxAppliesTo.optional(),
     isDefaultGoods: z.literal(true).optional(),
     isDefaultServices: z.literal(true).optional(),
   })
-  .strict()
   .refine((v) => Object.values(v).some((x) => x !== undefined), 'Nothing to update');
 export type UpdateTaxRateInput = z.infer<typeof UpdateTaxRateInput>;
 
@@ -147,7 +145,7 @@ export const TAX_RATE_ARCHIVE_PATHS = {
 /**
  * PATCH /api/shop/tax-settings · permission `tax.manage` → 200 `TaxSettings`. Audits `shop.tax_settings_updated`.
  */
-export const UpdateTaxSettingsInput = z.object({ pricesIncludeTax: z.boolean() }).strict();
+export const UpdateTaxSettingsInput = z.strictObject({ pricesIncludeTax: z.boolean() });
 export type UpdateTaxSettingsInput = z.infer<typeof UpdateTaxSettingsInput>;
 
 export const TaxSettings = z.object({

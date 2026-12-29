@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { BillingInterval } from './billing';
 import { StatusCategory } from './ticket-statuses';
 
@@ -11,19 +11,19 @@ import { StatusCategory } from './ticket-statuses';
 const rowBucket = z.enum(['1-100', '101-1000', '1001-5000', '5001-20000', '20000+']);
 
 export const ANALYTICS_EVENTS = {
-  ticket_created: z.object({ durationMs: z.number().int().min(0).max(86_400_000), path: z.enum(['returning', 'new']) }).strict(),
-  ticket_status_changed: z.object({ category: StatusCategory }).strict(),
-  checkout_completed: z.object({ tenderCount: z.number().int().min(0).max(20) }).strict(),
-  register_closed: z.object({}).strict(),
-  report_viewed: z.object({ key: z.string().regex(/^[a-z0-9-]{1,40}$/) }).strict(),
-  report_exported: z.object({ key: z.string().regex(/^[a-z0-9-]{1,40}$/) }).strict(),
-  import_completed: z.object({ kind: z.enum(['customers', 'tickets', 'products', 'services']), rows: rowBucket }).strict(),
-  invite_sent: z.object({}).strict(),
-  subscription_started: z.object({ interval: BillingInterval }).strict(),
-  help_article_viewed: z.object({ slug: z.string().regex(/^[a-z0-9-]{1,80}$/) }).strict(),
-  help_article_helpful: z.object({ slug: z.string().regex(/^[a-z0-9-]{1,80}$/), helpful: z.enum(['yes', 'no']) }).strict(),
-  support_request_sent: z.object({ topic: z.string().regex(/^[a-z0-9_-]{1,40}$/) }).strict(),
-  onboarding_item_done: z.object({ key: z.string().regex(/^[a-zA-Z0-9_.-]{1,40}$/) }).strict(),
+  ticket_created: z.strictObject({ durationMs: z.number().int().min(0).max(86_400_000), path: z.enum(['returning', 'new']) }),
+  ticket_status_changed: z.strictObject({ category: StatusCategory }),
+  checkout_completed: z.strictObject({ tenderCount: z.number().int().min(0).max(20) }),
+  register_closed: z.strictObject({}),
+  report_viewed: z.strictObject({ key: z.string().regex(/^[a-z0-9-]{1,40}$/) }),
+  report_exported: z.strictObject({ key: z.string().regex(/^[a-z0-9-]{1,40}$/) }),
+  import_completed: z.strictObject({ kind: z.enum(['customers', 'tickets', 'products', 'services']), rows: rowBucket }),
+  invite_sent: z.strictObject({}),
+  subscription_started: z.strictObject({ interval: BillingInterval }),
+  help_article_viewed: z.strictObject({ slug: z.string().regex(/^[a-z0-9-]{1,80}$/) }),
+  help_article_helpful: z.strictObject({ slug: z.string().regex(/^[a-z0-9-]{1,80}$/), helpful: z.enum(['yes', 'no']) }),
+  support_request_sent: z.strictObject({ topic: z.string().regex(/^[a-z0-9_-]{1,40}$/) }),
+  onboarding_item_done: z.strictObject({ key: z.string().regex(/^[a-zA-Z0-9_.-]{1,40}$/) }),
 } as const;
 
 export type AnalyticsEvent = keyof typeof ANALYTICS_EVENTS;

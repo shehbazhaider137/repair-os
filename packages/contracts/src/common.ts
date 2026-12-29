@@ -1,7 +1,7 @@
-import { z } from 'zod';
+import { isoDateTime, z } from './zod';
 
 /** ISO 8601 UTC timestamp as sent over the wire, e.g. "2026-11-25T09:30:00.000Z". */
-export const IsoDateTime = z.string().datetime();
+export const IsoDateTime = isoDateTime();
 
 /** A shop-local calendar date "YYYY-MM-DD" (interpreted in the shop's timezone by the API). */
 export const LocalDate = z
@@ -76,18 +76,22 @@ export function queryList<T extends z.ZodTypeAny>(item: T, max = 50) {
       if (parts.length === 0) return undefined;
       const parsed = z.array(item).max(max).safeParse(parts);
       if (!parsed.success) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: parsed.error.issues[0]?.message ?? 'Invalid value' });
+        ctx.addIssue({ code: 'custom', message: parsed.error.issues[0]?.message ?? 'Invalid value', continue: true });
         return z.NEVER;
       }
       return [...new Set(parsed.data as z.output<T>[])];
-    });
+    })
+    // Zod 4 types `.optional().transform()` as a required key; the trailing `.optional()` keeps it optional, as in
+    // Zod 3 (runtime unchanged: undefined in, undefined out).
+    .optional();
 }
 
 /** Optional query-string boolean: absent → undefined (filter not applied), "true"/"1" → true, "false"/"0" → false. */
 export const OptionalQueryBoolean = z
   .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
   .optional()
-  .transform((v) => (v === undefined ? undefined : v === true || v === 'true' || v === '1'));
+  .transform((v) => (v === undefined ? undefined : v === true || v === 'true' || v === '1'))
+  .optional();
 
 /** A shop member as shown in lists and timelines. `active: false` = deactivated ("Sam (deactivated)"). */
 export const UserRef = z.object({ userId: z.string(), name: z.string(), active: z.boolean() });

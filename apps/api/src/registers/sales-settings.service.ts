@@ -8,6 +8,7 @@ import {
   type SalesSettings,
   UpdateSalesSettingsInput,
   WHOLE_UNIT_CURRENCIES,
+  validationIssues,
 } from '@repairos/contracts';
 import type { Prisma, ScopedTx, ShopSalesSettings } from '@repairos/db';
 import type { Actor } from '../auth/auth-context';
@@ -123,9 +124,7 @@ export function parseSalesSettingsPatch(body: unknown): UpdateSalesSettingsData 
     const label = String(methods[Number(dup[0]!.path[1])]?.label ?? '').trim();
     throw apiError('PAYMENT_METHOD_DUPLICATE', { label }, undefined, { index: dup[0]!.path[1] });
   }
-  throw validationFailed(
-    issues.map((i) => ({ path: i.path as (string | number)[], message: i.message })),
-  );
+  throw validationFailed(validationIssues(parsed.error));
 }
 
 /** Story §1 ST1: Settings → Sales & registers (read `pos.sell`, write `settings.manage`). */

@@ -34,7 +34,7 @@ export const reportKeys = {
 };
 
 export function fetchReport<K extends ReportKey>(key: K, search: string): Promise<ReportResponse<K>> {
-  const schema = REPORT_RESPONSE_SCHEMAS[key] as unknown as z.ZodType<ReportResponse<K>, z.ZodTypeDef, unknown>;
+  const schema = REPORT_RESPONSE_SCHEMAS[key] as unknown as z.ZodType<ReportResponse<K>>;
   return apiFetch(`${REPORTS_PATHS.report(key)}${search ? `?${search}` : ''}`, schema);
 }
 

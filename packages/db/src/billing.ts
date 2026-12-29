@@ -50,12 +50,23 @@ export async function ensureBillingDefaults(tx: RawSqlTx, shopId: string): Promi
  * Returns null only when the shop itself is not visible.
  */
 export async function loadBillingSnapshot(tx: RawSqlTx, shopId: string, lock?: 'update' | 'share'): Promise<BillingSnapshotRow | null> {
-  type Row = Omit<BillingSnapshotRow, 'status'> & { status: string };
   // A row lock needs the row (FOR UPDATE can't lock the null side of an outer join): create it first.
   if (lock) await ensureBillingDefaults(tx, shopId);
+  const rows = await tx.$queryRaw<BillingSnapshotDbRow[]>(billingSnapshotSql(Prisma.sql`${shopId}`, lock));
+  return toBillingSnapshot(rows[0]);
+}
+
+/** The raw row of `billingSnapshotSql` (status not yet narrowed). */
+export type BillingSnapshotDbRow = Omit<BillingSnapshotRow, 'status'> & { status: string };
+
+/**
+ * The billing snapshot statement of `loadBillingSnapshot` for the shop `shopIdExpr` (a parameter, or
+ * `app_current_shop_id()` in the auth batch, PERF-11). RLS applies: the shop must be the transaction's shop.
+ */
+export function billingSnapshotSql(shopIdExpr: Prisma.Sql, lock?: 'update' | 'share'): Prisma.Sql {
   const join = lock ? Prisma.sql`JOIN` : Prisma.sql`LEFT JOIN`;
   const lockClause = lock === 'update' ? Prisma.sql`FOR UPDATE OF b` : lock === 'share' ? Prisma.sql`FOR SHARE OF b` : Prisma.empty;
-  const rows = await tx.$queryRaw<Row[]>`
+  return Prisma.sql`
     SELECT s."id" AS "shopId", (b."id" IS NOT NULL) AS "exists", COALESCE(b."status", 'TRIALING') AS "status",
            COALESCE(b."trialEndsAt", app_trial_ends_at(s."createdAt" AT TIME ZONE 'UTC', s."timezone", 14)) AS "trialEndsAt",
            (b."stripeSubscriptionId" IS NOT NULL) AS "hasSubscription", COALESCE(b."hasPaymentMethod", false) AS "hasPaymentMethod",
@@ -63,9 +74,12 @@ export async function loadBillingSnapshot(tx: RawSqlTx, shopId: string, lock?: '
            b."complimentaryUntil", COALESCE(b."extraSeats", 0)::int AS "extraSeats", s."timezone", s."country"::text AS "country",
            b."stripeCustomerId", b."stripeStatus", b."interval", b."priceRegion", COALESCE(b."version", 0)::int AS "version"
     FROM "shops" s ${join} "shop_billing" b ON b."shopId" = s."id"
-    WHERE s."id" = ${shopId}
+    WHERE s."id" = ${shopIdExpr}
     ${lockClause}`;
-  const r = rows[0];
+}
+
+/** Narrows the status of a `billingSnapshotSql` row (unknown values read as TRIALING); undefined → null. */
+export function toBillingSnapshot(r: BillingSnapshotDbRow | undefined): BillingSnapshotRow | null {
   if (!r) return null;
   const status = (BILLING_STATUSES_DB as readonly string[]).includes(r.status) ? (r.status as BillingStatusDb) : 'TRIALING';
   return { ...r, status };

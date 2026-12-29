@@ -17,6 +17,7 @@ import {
   DeleteTimeEntryInput,
   TimeEntry,
   UpdateTimeEntryInput,
+  toValidationIssues,
 } from '@repairos/contracts';
 import { useMutation } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
@@ -46,7 +47,7 @@ function issuesToFields(issues: { path: (string | number)[]; message: string }[]
   return out;
 }
 
-const zodFields = (err: ZodError) => issuesToFields(err.issues);
+const zodFields = (err: ZodError) => issuesToFields(toValidationIssues(err.issues));
 
 export interface StaffOption {
   userId: string;

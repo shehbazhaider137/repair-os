@@ -6,9 +6,10 @@ import { commit, csvBuf, json, newCtx, ownerShop, previewOk, signIn, STRONG, wai
 
 /**
  * Sprint 7 QA (real stack): stuck import batches (review S5). Two phases, because a stuck batch needs a lost job:
- *   1. start the API with IMPORT_WORKER=0 and run with REAL_IMPORT_WORKER_OFF=1 → the batch stays QUEUED; we age it
+ *   1. start the API and the worker with IMPORT_CONSUMER=none (Sprint 8 PERF-10: the worker consumes imports by
+ *      default; IMPORT_WORKER=0 still works) and run with REAL_IMPORT_WORKER_OFF=1 → the batch stays QUEUED; we age it
  *      in the DB, then check retry / cancel / resume and IMPORT_IN_PROGRESS;
- *   2. restart the API with the import worker on and run with REAL_IMPORT_PHASE2=1 → the re-sent jobs finish the batch
+ *   2. restart the API and the worker with IMPORT_CONSUMER unset (worker consumes) and run with REAL_IMPORT_PHASE2=1 → the re-sent jobs finish the batch
  *      exactly once (no duplicate customers although the job was sent three times).
  */
 
@@ -16,7 +17,7 @@ const STATE = new URL('../test-results/s7-stuck-state.json', import.meta.url).pa
 const age = (id: string, minutes: number) => sql(`update import_batches set "updatedAt" = now() - interval '${minutes} minutes' where id='${id}'`);
 
 test('IMS-01 phase 1 (worker off): stuck → retry / cancel / resume; one import per shop', async () => {
-  test.skip(process.env.REAL_IMPORT_WORKER_OFF !== '1', 'needs the API started with IMPORT_WORKER=0');
+  test.skip(process.env.REAL_IMPORT_WORKER_OFF !== '1', 'needs the API and the worker started with IMPORT_CONSUMER=none');
   const { ctx, email, shop } = await ownerShop('US', 'ims01');
   const rows = [['first_name', 'phone']];
   for (let i = 0; i < 1200; i++) rows.push([`S${i}`, `+1 347 55${String(i).padStart(5, '0')}`]);

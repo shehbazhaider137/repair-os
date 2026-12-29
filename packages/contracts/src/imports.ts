@@ -1,5 +1,5 @@
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
-import { z } from 'zod';
+import { z } from './zod';
 import { IsoDateTime } from './common';
 import { DEVICE_TYPES, type DeviceTypeValue } from './device-catalogue';
 import { luhnValid, normalizeImei, normalizeSerial } from './devices';
@@ -33,8 +33,13 @@ export const importKindParamOf = (k: ImportBatchKind): ImportKindParam => (k ===
 /** ≤ 4 MB (Vercel body limit) for both kinds (IM3.4, IM4.3). */
 export const IMPORT_MAX_BYTES = 4 * 1024 * 1024;
 export const IMPORT_MAX_ROWS: Record<ImportKindParam, number> = { customers: 20_000, tickets: 2_000 };
-/** Rows per background chunk; each chunk is one transaction (G16). */
+/** Rows per stored dry-run chunk (Redis preview pages) and per page of the errors CSV. */
 export const IMPORT_CHUNK_ROWS = 500;
+/**
+ * Rows per transaction of the background commit (G16). Sprint 8 (PERF-10): 100 (was IMPORT_CHUNK_ROWS, 500; one
+ * 500-row chunk stayed open 95 s under load and held customer / counter locks that long).
+ */
+export const IMPORT_COMMIT_CHUNK_ROWS = 100;
 /** Undo is offered for 7 days after completion (G17); batch rows are purged after the same period. */
 export const IMPORT_UNDO_DAYS = 7;
 export const IMPORT_ROW_RETENTION_DAYS = 7;
@@ -49,7 +54,7 @@ export const IMPORT_STUCK_MINUTES = 10;
 export const IMPORT_UNDO_STUCK_MINUTES = 15;
 /** Undo deletes at most this many customers (with their devices) per transaction (S5: fits the function limit). */
 export const IMPORT_UNDO_CHUNK = 1000;
-/** BullMQ queue and job name of import steps (the API's ImportWorker consumes it; apps/worker's sweeper adds to it). */
+/** BullMQ queue and job name of import steps (apps/worker consumes it, or the API with IMPORT_CONSUMER=api; the sweeper adds to it). */
 export const IMPORT_QUEUE_NAME = 'import';
 export const IMPORT_JOB_NAME = 'import-batch';
 export const IMPORT_JOB_OPTIONS = { attempts: 3, backoff: { type: 'exponential' as const, delay: 5000 }, removeOnComplete: 100, removeOnFail: 500 };
@@ -317,7 +322,7 @@ export const ImportFieldTarget = z.union([z.enum([...CUSTOMER_IMPORT_FIELDS, ...
 export type ImportFieldTarget = ImportField | 'IGNORE';
 
 /** One file column → a field (or Ignore). `index` is the 0-based column position in the file. */
-export const ImportMappingColumn = z.object({ index: z.number().int().min(0).max(199), header: z.string().max(200), field: ImportFieldTarget }).strict();
+export const ImportMappingColumn = z.strictObject({ index: z.number().int().min(0).max(199), header: z.string().max(200), field: ImportFieldTarget });
 export type ImportMappingColumn = { index: number; header: string; field: ImportFieldTarget };
 export const ImportMapping = z.array(ImportMappingColumn).max(200);
 export type ImportMapping = ImportMappingColumn[];
@@ -624,7 +629,7 @@ export type ImportExistingMode = z.infer<typeof ImportExistingMode>;
 
 /** Status mapping: normalised status value (`statusValueKey`, "" for empty) → shop status id or "SKIP". */
 export const ImportStatusMapping = z.record(z.string().max(120), z.string().min(1).max(64)).refine((m) => Object.keys(m).length <= MAX_IMPORT_STATUS_VALUES, {
-  message: `Up to ${MAX_IMPORT_STATUS_VALUES} status values`,
+  error: `Up to ${MAX_IMPORT_STATUS_VALUES} status values`,
 });
 export type ImportStatusMapping = z.infer<typeof ImportStatusMapping>;
 export const IMPORT_STATUS_SKIP = 'SKIP';
@@ -649,8 +654,7 @@ export type ImportPreviewFields = z.infer<typeof ImportPreviewFields>;
  * 410 IMPORT_PREVIEW_EXPIRED when the original preview is gone (upload again).
  */
 export const ImportRecheckInput = z
-  .object({ mapping: ImportMapping.optional(), existingMode: ImportExistingMode.default('SKIP'), statusMapping: ImportStatusMapping.optional() })
-  .strict();
+  .strictObject({ mapping: ImportMapping.optional(), existingMode: ImportExistingMode.default('SKIP'), statusMapping: ImportStatusMapping.optional() });
 export type ImportRecheckInput = z.input<typeof ImportRecheckInput>;
 
 export const ImportPreviewColumn = z.object({

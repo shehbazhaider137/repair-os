@@ -9,15 +9,6 @@
       "owner": "devops",
       "added": "2026-12-26",
       "expires": "2027-01-25"
-    },
-    {
-      "id": "GHSA-mrhx-c7xc-m3w5",
-      "package": "zod <4.6.6",
-      "path": "packages/contracts (zod 3.25.x, direct) and @vercel/queue > @vercel/oidc > @vercel/cli-config > zod",
-      "reason": "Patched only in zod 4.6.6; the whole contracts package is zod 3 and moving to zod 4 is a planned migration, not an override. Tech lead to schedule the zod 4 migration or accept the risk again before expiry.",
-      "owner": "tech-lead",
-      "added": "2026-12-26",
-      "expires": "2027-01-25"
     }
   ]
 }

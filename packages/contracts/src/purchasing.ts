@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { CursorQuery, EmailAddress, IdParam, IsoDateTime, LocalDate, RecordVersion, UserRef } from './common';
 import { LowStockItem, MAX_STOCK_QUANTITY, StockWarning, SupplierRef } from './inventory';
 import { CurrencyCode } from './markets';
@@ -67,10 +67,10 @@ const supplierFields = {
  * → 200; `supplier.archived` / `supplier.restored`. Errors: 409 SUPPLIER_DUPLICATE (active names, case-insensitive),
  * 409 STALE_RECORD, 400 VALIDATION_FAILED (phone).
  */
-export const CreateSupplierInput = z.object(supplierFields).strict();
+export const CreateSupplierInput = z.strictObject(supplierFields);
 export type CreateSupplierInput = z.input<typeof CreateSupplierInput>;
 export const UpdateSupplierInput = z
-  .object({
+  .strictObject({
     version: RecordVersion,
     name: SupplierName.optional(),
     contactName: supplierFields.contactName.optional(),
@@ -81,10 +81,9 @@ export const UpdateSupplierInput = z
     accountNumber: supplierFields.accountNumber.optional(),
     leadTimeDays: z.number().int().min(0).max(180).nullable().optional(),
     notes: supplierFields.notes.optional(),
-  })
-  .strict();
+  });
 export type UpdateSupplierInput = z.input<typeof UpdateSupplierInput>;
-export const SupplierVersionInput = z.object({ version: RecordVersion }).strict();
+export const SupplierVersionInput = z.strictObject({ version: RecordVersion });
 export type SupplierVersionInput = z.infer<typeof SupplierVersionInput>;
 
 /**
@@ -250,7 +249,7 @@ export type PurchaseOrderListResponse = z.infer<typeof PurchaseOrderListResponse
 const PoQty = z.number().int().min(1, 'Use 1 or more').max(MAX_STOCK_QUANTITY, 'Use 99,999 or less');
 
 export const PurchaseOrderLineInput = z
-  .object({
+  .strictObject({
     /** Existing line (edit); omitted = new line. */
     id: IdParam.optional(),
     productId: IdParam,
@@ -258,8 +257,7 @@ export const PurchaseOrderLineInput = z
     /** Excl. tax; omitted on a new line → the product's last PO unit cost from this supplier, else the average, else 0. */
     unitCost: PriceInput.optional(),
     supplierSku: optionalText(40),
-  })
-  .strict();
+  });
 export type PurchaseOrderLineInput = z.input<typeof PurchaseOrderLineInput>;
 
 const poHeader = {
@@ -272,7 +270,7 @@ const noDuplicateProducts = (lines: readonly { productId: string }[] | undefined
   if (!lines) return;
   const seen = new Set<string>();
   lines.forEach((l, i) => {
-    if (seen.has(l.productId)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lines', i, 'productId'], message: 'This product is already on the order' });
+    if (seen.has(l.productId)) ctx.addIssue({ code: 'custom', path: ['lines', i, 'productId'], message: 'This product is already on the order' });
     seen.add(l.productId);
   });
 };
@@ -283,8 +281,7 @@ const noDuplicateProducts = (lines: readonly { productId: string }[] | undefined
  * (409 PO_LINE_DUPLICATE / PO_LINE_LIMIT); archived products → 409 PRODUCT_ARCHIVED. Audit `purchase_order.created`.
  */
 export const CreatePurchaseOrderInput = z
-  .object({ supplierId: IdParam, ...poHeader, lines: z.array(PurchaseOrderLineInput).max(MAX_PO_LINES).default([]) })
-  .strict()
+  .strictObject({ supplierId: IdParam, ...poHeader, lines: z.array(PurchaseOrderLineInput).max(MAX_PO_LINES).default([]) })
   .superRefine((v, ctx) => noDuplicateProducts(v.lines, ctx));
 export type CreatePurchaseOrderInput = z.input<typeof CreatePurchaseOrderInput>;
 
@@ -295,7 +292,7 @@ export type CreatePurchaseOrderInput = z.input<typeof CreatePurchaseOrderInput>;
  * once ordered. RECEIVED/CANCELLED → 409 PO_STATE_INVALID.
  */
 export const UpdatePurchaseOrderInput = z
-  .object({
+  .strictObject({
     version: RecordVersion,
     supplierId: IdParam.optional(),
     expectedAt: LocalDate.nullable().optional(),
@@ -303,7 +300,6 @@ export const UpdatePurchaseOrderInput = z
     internalNote: poHeader.internalNote.optional(),
     lines: z.array(PurchaseOrderLineInput).max(MAX_PO_LINES).optional(),
   })
-  .strict()
   .superRefine((v, ctx) => noDuplicateProducts(v.lines, ctx));
 export type UpdatePurchaseOrderInput = z.input<typeof UpdatePurchaseOrderInput>;
 
@@ -312,9 +308,9 @@ export type UpdatePurchaseOrderInput = z.input<typeof UpdatePurchaseOrderInput>;
  * · `purchasing.manage` → 200 `PurchaseOrderDetail`. Audits `purchase_order.ordered` / `.cancelled` / `.closed`.
  * Errors: 409 PO_STATE_INVALID, 409 PO_EMPTY (order without lines), 409 STALE_RECORD.
  */
-export const PurchaseOrderVersionInput = z.object({ version: RecordVersion }).strict();
+export const PurchaseOrderVersionInput = z.strictObject({ version: RecordVersion });
 export type PurchaseOrderVersionInput = z.infer<typeof PurchaseOrderVersionInput>;
-export const CancelPurchaseOrderInput = z.object({ version: RecordVersion, reason: optionalText(200) }).strict();
+export const CancelPurchaseOrderInput = z.strictObject({ version: RecordVersion, reason: optionalText(200) });
 export type CancelPurchaseOrderInput = z.input<typeof CancelPurchaseOrderInput>;
 
 /**
@@ -328,21 +324,20 @@ export type CancelPurchaseOrderInput = z.input<typeof CancelPurchaseOrderInput>;
  * 409 STALE_RECORD (version), 400 (no quantity > 0, unknown line).
  */
 export const ReceivePurchaseOrderInput = z
-  .object({
+  .strictObject({
     version: RecordVersion,
     lines: z
-      .array(z.object({ lineId: IdParam, quantity: z.number().int().min(0).max(MAX_STOCK_QUANTITY), unitCost: PriceInput.optional() }).strict())
+      .array(z.strictObject({ lineId: IdParam, quantity: z.number().int().min(0).max(MAX_STOCK_QUANTITY), unitCost: PriceInput.optional() }))
       .min(1)
       .max(MAX_PO_LINES),
     note: optionalText(200),
     confirmOver: z.boolean().default(false),
   })
-  .strict()
-  .refine((v) => v.lines.some((l) => l.quantity > 0), { message: 'Enter a quantity to receive', path: ['lines'] })
+  .refine((v) => v.lines.some((l) => l.quantity > 0), { error: 'Enter a quantity to receive', path: ['lines'] })
   .superRefine((v, ctx) => {
     const seen = new Set<string>();
     v.lines.forEach((l, i) => {
-      if (seen.has(l.lineId)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lines', i, 'lineId'], message: 'Line listed twice' });
+      if (seen.has(l.lineId)) ctx.addIssue({ code: 'custom', path: ['lines', i, 'lineId'], message: 'Line listed twice' });
       seen.add(l.lineId);
     });
   });
@@ -377,23 +372,21 @@ export type LowStockResponse = z.infer<typeof LowStockResponse>;
  * Unit costs default as in PO1.2.
  */
 export const FromLowStockInput = z
-  .object({
+  .strictObject({
     groups: z
       .array(
         z
-          .object({
+          .strictObject({
             supplierId: IdParam,
             addToPoId: IdParam.nullish(),
             makePreferred: z.boolean().default(false),
-            lines: z.array(z.object({ productId: IdParam, quantity: PoQty }).strict()).min(1).max(MAX_PO_LINES),
+            lines: z.array(z.strictObject({ productId: IdParam, quantity: PoQty })).min(1).max(MAX_PO_LINES),
           })
-          .strict()
           .superRefine((g, ctx) => noDuplicateProducts(g.lines, ctx)),
       )
       .min(1)
       .max(50),
-  })
-  .strict();
+  });
 export type FromLowStockInput = z.input<typeof FromLowStockInput>;
 export const FromLowStockResponse = z.object({
   purchaseOrders: z.array(z.object({ id: z.string(), numberLabel: z.string(), created: z.boolean(), lineCount: z.number().int() })),
@@ -418,13 +411,13 @@ export const PoPrefillLines = z
     for (const part of v.split(',').filter(Boolean)) {
       const m = /^([A-Za-z0-9_-]{1,64}):(\d{1,6})$/.exec(part.trim());
       if (!m) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Use productId:quantity pairs' });
+        ctx.addIssue({ code: 'custom', message: 'Use productId:quantity pairs', continue: true });
         return z.NEVER;
       }
       out.set(m[1]!, Math.min(MAX_STOCK_QUANTITY, Math.max(1, (out.get(m[1]!) ?? 0) + Number(m[2]))));
     }
     if (out.size > PO_PREFILL_MAX_LINES) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Use ${PO_PREFILL_MAX_LINES} lines or fewer` });
+      ctx.addIssue({ code: 'custom', message: `Use ${PO_PREFILL_MAX_LINES} lines or fewer`, continue: true });
       return z.NEVER;
     }
     return [...out.entries()].map(([productId, quantity]) => ({ productId, quantity }));
@@ -437,7 +430,7 @@ export const PoPrefillLines = z
  * exist. `unitCost` (the PO1.2 default: last cost from this supplier, else the product cost) only with
  * `inventory.view_cost`; the form leaves it blank otherwise and the API fills the default on save.
  */
-export const PurchaseOrderPrefillQuery = z.object({ supplierId: IdParam.optional(), lines: PoPrefillLines.default('') });
+export const PurchaseOrderPrefillQuery = z.object({ supplierId: IdParam.optional(), lines: PoPrefillLines.prefault('') });
 export type PurchaseOrderPrefillQuery = z.infer<typeof PurchaseOrderPrefillQuery>;
 export const PurchaseOrderPrefill = z.object({
   supplier: SupplierRef.nullable(),
@@ -473,7 +466,7 @@ export const PurchaseOrderPrintData = z.object({
     locale: z.string(),
     timezone: z.string(),
     /** Signed URL (5 min) or null. */
-    logoUrl: z.string().url().nullable(),
+    logoUrl: z.url().nullable(),
     addressLines: z.array(z.string()),
     phone: z.string().nullable(),
     vatNumber: z.string().nullable(),

@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { EmailAddress, IsoDateTime } from './common';
 import { Role } from './roles';
 
@@ -70,7 +70,7 @@ export const StaffListQuery = z.object({
       const parts = s.split(',').map((p) => p.trim()).filter(Boolean);
       const parsed = z.array(StaffStatus).min(1).safeParse(parts);
       if (!parsed.success) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Use ACTIVE, INVITED and/or DEACTIVATED' });
+        ctx.addIssue({ code: 'custom', message: 'Use ACTIVE, INVITED and/or DEACTIVATED', continue: true });
         return z.NEVER;
       }
       return parsed.data;
@@ -88,7 +88,7 @@ export type StaffListResponse = z.infer<typeof StaffListResponse>;
  * 409 ALREADY_MEMBER (active member, incl. your own email), 409 MEMBER_DEACTIVATED (body message names them),
  * 409 INVITE_PENDING, 429 RATE_LIMITED.
  */
-export const CreateInviteInput = z.object({ email: EmailAddress, role: Role }).strict();
+export const CreateInviteInput = z.strictObject({ email: EmailAddress, role: Role });
 export type CreateInviteInput = z.infer<typeof CreateInviteInput>;
 
 /**
@@ -113,7 +113,7 @@ export const STAFF_INVITE_ACTION_PATHS = {
  * Seat limit re-checked when the invite had expired. Audits `invite.link_copied` (never the token/url).
  * Same rate limit as resend. Errors: as resend. No body.
  */
-export const InviteLinkResponse = z.object({ url: z.string().url(), expiresAt: IsoDateTime });
+export const InviteLinkResponse = z.object({ url: z.url(), expiresAt: IsoDateTime });
 export type InviteLinkResponse = z.infer<typeof InviteLinkResponse>;
 
 /**
@@ -122,7 +122,7 @@ export type InviteLinkResponse = z.infer<typeof InviteLinkResponse>;
  * Errors: 400 VALIDATION_FAILED, 403 FORBIDDEN, 403 CANNOT_CHANGE_SELF, 404 NOT_FOUND, 409 LAST_OWNER,
  * 409 MEMBER_DEACTIVATED (reactivate first).
  */
-export const ChangeRoleInput = z.object({ role: Role }).strict();
+export const ChangeRoleInput = z.strictObject({ role: Role });
 export type ChangeRoleInput = z.infer<typeof ChangeRoleInput>;
 
 /**

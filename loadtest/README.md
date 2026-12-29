@@ -88,12 +88,14 @@ loadtest/cpu-profile.sh lt-api1 30   # 30 s CPU profile of one API's main thread
 
 Mix (`lib/journeys.js`, §2.2): front desk 40 % (search, customer, check-in with Idempotency-Key, where 1 in 10
 double-submits and must return the same ticket, then list and intake print data), technician 25 % (queue, ticket,
-status change, part line through `itemsVersion`, note), checkout 15 % (check-in, line, Ready, preview, cash + card
-checkout, invoice print data; 1 in 20 refunds a line), owner 15 % (dashboard, 31-day report, CSV export, a 366-day
+status change, part line through `itemsVersion`, note, then "collect and close": up to 3 of the front desk's check-ins
+of that shop, made earlier by the same VU, go Ready for pickup → Collected), checkout 15 % (check-in, line, Ready,
+preview, cash + card checkout that also collects the ticket, invoice print data; 1 in 20 refunds a line), owner 15 % (dashboard, 31-day report, CSV export, a 366-day
 report in about 1 in 25 journeys), background 5 % (status change that plans a notification). The background
 5,000-row customer import (preview, commit, wait for the batch; a small shop each time) runs every 10 minutes in `soak`
 and every `IMPORT_EVERY` in `import`; `import_failed` must stay 0, and `import_preview_ms` / `import_complete_s`
-record its times.
+record its times. PERF-12: `tickets_opened` and `tickets_closed` count the journeys' check-ins and collections, so
+a long run shows whether the open queues stay level (they grew from 20 to 110–145 per shop in 30 minutes before).
 
 ## Pass criteria (k6 thresholds, `lib/common.js`)
 

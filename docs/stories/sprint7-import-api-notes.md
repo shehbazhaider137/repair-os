@@ -103,6 +103,10 @@ existingTicket {id,numberLabel}, addsDevice, display { name, phone, email, devic
   `existingTicket` → "Already imported (T-1042)").
 - `field` in messages is the import field (e.g. `phone`, `imei`). Labels: `CUSTOMER_IMPORT_FIELD_LABELS` /
   `TICKET_IMPORT_FIELD_LABELS`.
+- **Device skipped (Sprint 8, OBS-4):** on a customer row with no device type, brand or model the device is not
+  imported (`DEVICE_SKIPPED`), so the device's own problems (an invalid IMEI such as Excel's `3.52E+14`, a too-long
+  colour or device note) are **warnings** on that row and the customer still imports. With a device, they stay
+  errors.
 - Selected message codes: `PHONE_INVALID`, `EMAIL_INVALID`, `IMEI_EXCEL`, `IMEI_LENGTH`, `IMEI_CHECK_DIGIT`,
   `IMEI_OTHER_CUSTOMER`, `SERIAL_INVALID`, `DEVICE_SKIPPED`, `DEVICE_TYPE_UNKNOWN`, `DEVICE_UNKNOWN`, `DEVICE_EXISTS`,
   `POSSIBLE_DUPLICATE`, `NAME_CONFLICT`, `TOO_LONG`, `REQUIRED`, `NO_CUSTOMER`, `DATE_INVALID`, `DATE_ORDER`,
@@ -206,7 +210,7 @@ counts only and a link to `/settings/imports/:batchId`.
   customer (review S3). The first of them is `CREATE_WITH_CUSTOMER`; the others are `CREATE` with `mergeWithRow` = that
   row (show "Same customer as row 2"), so `counts.createWithCustomer` is the number of customers that will be created.
   A different name on a later row adds the warning `NAME_CONFLICT`. If one of the rows matches an existing customer,
-  the others use it too. This holds across 500-row chunks.
+  the others use it too. This holds across chunks.
 - No passcodes are ever imported.
 
 ## Limits and file rules
@@ -221,11 +225,16 @@ counts only and a link to `/settings/imports/:batchId`.
   whole rupees with a warning.
 - The preview is stored in Redis in 500-row chunks (30 min).
 - The commit runs as a background job:
-  - In 500-row chunks, one transaction each.
+  - In **100-row** chunks, one short transaction each (Sprint 8, PERF-10: was 500 rows; one 500-row chunk stayed open
+    95 s under load). Each chunk marks its rows applied in one statement. Progress (`progressRows`) moves in steps of
+    100. The preview in Redis still uses 500-row pages.
   - Resumable: a `FAILED` batch continues after its last committed chunk.
   - Only one import or undo runs per shop at a time.
-  - Transports: Vercel Queue `repairos-import` on Vercel; the API's own BullMQ `import` worker with
-    `QUEUE_TRANSPORT=bullmq` (`IMPORT_WORKER=0` turns it off).
+  - Where it runs: on Vercel (staging) the Vercel Queue `repairos-import` function. With `QUEUE_TRANSPORT=bullmq`,
+    **apps/worker** consumes the BullMQ `import` queue on its own pool (`IMPORT_DATABASE_POOL_SIZE`, default 2);
+    `IMPORT_CONSUMER=api` is the fallback that runs it in the API process where no worker runs (docs/DEPLOY.md,
+    "How background work runs"). The runner is `ImportRunnerCore` in `packages/db/src/imports/runner.ts`; the API's
+    `ImportRunner` wraps it. Nothing changes for the web app.
 - Batch rows are purged 7 days after the batch finishes. The batch itself keeps only counts.
 
 ## Stuck batches (review S5)

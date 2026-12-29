@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IsoDateTime } from './common';
 
 /**
@@ -41,7 +41,7 @@ export const SESSION_FRESH_SECONDS = 60 * 60;
  * session is older than `SESSION_FRESH_SECONDS` (else 403 SESSION_NOT_FRESH; wrong password → 400 PASSWORD_INCORRECT).
  * DELETE → 204; revoke-others → 200 `{ revoked }`. Revoking the current session via DELETE is refused (404): sign out.
  */
-export const RevokeSessionsInput = z.object({ password: z.string().min(1).max(128).optional() }).strict();
+export const RevokeSessionsInput = z.strictObject({ password: z.string().min(1).max(128).optional() });
 export type RevokeSessionsInput = z.infer<typeof RevokeSessionsInput>;
 export const RevokeOtherSessionsResponse = z.object({ revoked: z.number().int().min(0) });
 export type RevokeOtherSessionsResponse = z.infer<typeof RevokeOtherSessionsResponse>;

@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { enumRecord, z } from './zod';
 import { IsoDateTime } from './common';
 import { CountryCode } from './markets';
 import { Role, ROLE_LABELS } from './roles';
@@ -52,7 +52,7 @@ export const FEATURE_FLAGS: Record<FeatureFlagKey, FeatureFlagDef> = {
 };
 
 export type FeatureFlags = Record<FeatureFlagKey, boolean>;
-export const FeatureFlagsSchema = z.record(FeatureFlagKey, z.boolean());
+export const FeatureFlagsSchema = enumRecord(FeatureFlagKey, z.boolean());
 
 /** Env kill switches: comma-separated keys (`FLAGS_FORCE_OFF` wins over `FLAGS_FORCE_ON`). Unknown keys throw. */
 export function parseFlagList(raw: string | undefined): FeatureFlagKey[] {

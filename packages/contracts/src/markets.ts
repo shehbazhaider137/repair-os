@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 
 /** Launch markets. ISO 3166-1 alpha-2 (UK is "GB"). See docs/MARKETS.md. */
 export const CountryCode = z.enum(['US', 'GB', 'PK']);

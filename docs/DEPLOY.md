@@ -223,12 +223,31 @@ packages it uses. Node.js 22.x is pinned in `apps/web/package.json` (the project
   Vercel Queues (topic `repairos-notify`). The tick plans messages and schedules **one** delayed tick for the next due
   moment (60 s grace, quiet hours, retries); ready messages go to `repairos-messages`, each sent at most once (the row
   is claimed before the provider call). Emails go to `repairos-email` (3 attempts).
-- Consumers: `apps/api/api/queues/{notify,messages,email}.js` (configured in `apps/api/vercel.json`).
+- Consumers: `apps/api/api/queues/{notify,messages,email,import}.js` (configured in `apps/api/vercel.json`).
+- **Imports (Sprint 7 §3, PERF-10):** on Vercel, staging included, committed import batches go to the topic
+  `repairos-import`; `api/queues/import.js` runs them (100-row chunk transactions, about 40 s per delivery, then it
+  re-queues itself; `maxDuration` 300). That function has its own instances, so imports never run inside a request
+  function and never share its pool; each instance has the serverless pool of 3. **No worker is needed on Vercel**:
+  `IMPORT_CONSUMER` and `IMPORT_DATABASE_POOL_SIZE` are ignored there (`QUEUE_TRANSPORT=vercel`). The daily (and,
+  on Pro, hourly) cron re-sends stuck batches.
 - Daily at 03:17 UTC, Vercel Cron calls `/api/cron/daily` (Bearer `CRON_SECRET`): passcode sweep, idempotency and
   webhook purges, storage clean-up, and a catch-up tick. On Pro, add `{ "path": "/api/cron/notify", "schedule":
   "*/5 * * * *" }` to `crons` as a safety net.
 - Locally nothing changes: `pnpm dev` runs `apps/worker` with BullMQ (`QUEUE_TRANSPORT` defaults to `bullmq` off
   Vercel).
+- **Always-on hosts (`QUEUE_TRANSPORT=bullmq`: local, Docker, Railway/ECS):** since Sprint 8 (PERF-10) `apps/worker`
+  consumes the BullMQ `import` queue, one batch at a time per worker process, on its **own** Prisma pool of
+  `IMPORT_DATABASE_POOL_SIZE` connections (default **2**, 1 to 20) next to its main pool. The API no longer runs
+  imports. Who consumes is `IMPORT_CONSUMER`, read by both processes (set the same value on both):
+
+  | `IMPORT_CONSUMER` | Who runs imports |
+  |---|---|
+  | `worker` (default) | `apps/worker` (own pool) |
+  | `api` | the API process itself, on its main pool: the **fallback** for a host where no worker runs. Every API instance consumes (one job at a time each; a per-batch lock keeps them from overlapping) |
+  | `none` | nobody: batches stay queued (QA only, e.g. the stuck-import tests) |
+
+  The Sprint 7 variable `IMPORT_WORKER` still works with a deprecation warning (`1` = `api`, `0` = `none`). Set
+  `IMPORT_LOG_CHUNKS=1` on the worker to log each chunk's row count and duration.
 
 ## Database pool size (PERF-06)
 
@@ -238,7 +257,8 @@ start), else **10** for a long-running process and **3** on Vercel Functions (`V
 (`num_cpus × 2 + 1`) is never used. Each process logs the value once at startup, without host or credentials:
 `Database pool: connection_limit=3 (default for Vercel Functions (VERCEL=1); set DATABASE_POOL_SIZE to change)`.
 
-**Rule: (instances × pool size, summed over the API and the worker) ≤ the pooler's server pool** (PgBouncer
+**Rule: (instances × pool size, summed over the API and the worker, plus `IMPORT_DATABASE_POOL_SIZE` (default 2) per
+worker that consumes imports) ≤ the pooler's server pool** (PgBouncer
 `default_pool_size`; on Neon the pooler's per-endpoint limit for the compute size; without a pooler, Postgres
 `max_connections` minus headroom for migrations and admin). On Vercel every warm function instance has its own pool,
 so the instance count is what scales: with Fluid compute and N concurrent instances at the peak, N × 3 must fit.
@@ -359,6 +379,7 @@ to the Pro plan first.
 | `SENTRY_TRACES_SAMPLE_RATE` | leave unset (0.1 in production) |
 | `SLOW_QUERY_MS` | `200` (default) |
 | `DATABASE_POOL_SIZE` | leave unset on Vercel (3 per function instance) unless the pooler budget says otherwise ("Database pool size" above); set it explicitly (e.g. `10`) for a long-running API or worker on Railway/ECS, sized so instances × value ≤ the pooler's server pool |
+| `IMPORT_CONSUMER`, `IMPORT_DATABASE_POOL_SIZE` | leave unset on Vercel (imports run in the `repairos-import` queue function). On a long-running host: unset (`worker`) with `apps/worker` deployed; `api` only where no worker runs. Count the import pool (default 2 per worker) in the pooler budget |
 | `TRUST_PROXY` | leave unset on Vercel (the platform header is used) |
 | `SIGNUP_MODE`, `SITE_PUBLIC`, `PRICES_CONFIRMED` | per the launch decision (beta-ops stories) |
 
