@@ -99,13 +99,15 @@ precision; nothing else has it. One two-clock mismatch (import sweep) is fixed.
 | raw `updatedAt = now()` / `CURRENT_TIMESTAMP` writes (counters in `packages/db/src` tickets / sales / stock / billing, `packages/notifications` engine / links / privacy / context, `apps/api` shops / staff / imports / print / beta / products) | safe | bookkeeping only, never compared; SMS usage `warnedAt` / `usedUpAt` set once (`IS NULL`) |
 | import undo "used since import" (`import-undo.ts`) | safe | compares `updatedAt` / `createdAt` with 2-second and 1-minute tolerances |
 
-### Expose pickup-signature mode to front desk (Sprint 4)
+### Done: expose pickup-signature mode to front desk (Sprint 4)
 *Source: Sprint 3 web fixes.* The pickup-signature mode is only readable with `settings.view`, so front desk learns it is REQUIRED only from a 400. Put the mode on `TicketDetail` (readable with `tickets.view`). **API done (Sprint 4):** `TicketDetail.signatureModes`; test
-`apps/api/test/inventory-stock.test.ts` (FD without `settings.view` sees REQUIRED). Collect dialog UI: web.
+`apps/api/test/inventory-stock.test.ts` (FD without `settings.view` sees REQUIRED). **Web done:** the collect dialog reads
+`signatureModes` (`components/tickets/status-change.tsx`, `TicketDetailPage.tsx`).
 
-### Record when the shop's tax mode changed (Sprint 4)
+### Done: record when the shop's tax mode changed (Sprint 4)
 *Source: Sprint 3 web fixes.* The price-list "prices were entered in the other tax mode" banner is remembered per browser. Store a `taxModeChangedAt` on the shop so the banner is reliable for every user. **API done (Sprint 4):** set/cleared by
-`PATCH /api/shop/tax-settings`; `GET /api/shop/tax-mode-notice`, `POST /api/shop/tax-mode-notice/dismiss` (audited). Banner UI: web.
+`PATCH /api/shop/tax-settings`; `GET /api/shop/tax-mode-notice`, `POST /api/shop/tax-mode-notice/dismiss` (audited). **Web done:**
+`components/TaxModeNoticeBanner.tsx` on the price list and product list.
 
 ### Customer CSV import (Sprint 7)
 *Source: Sprint 4 ruling R3.* PRODUCT.md lists customer import for onboarding; none exists yet. Build it on the import wizard generalised in Sprint 4 (§10).
