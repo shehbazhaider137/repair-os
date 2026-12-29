@@ -26,6 +26,21 @@ if (!migrate) {
 
 const { resolveMigrationUrl } = await import('../packages/db/dist/index.js');
 const env = { ...process.env, DATABASE_URL: resolveMigrationUrl(process.env) };
+
+// Failed migrations that are known to have changed nothing (Postgres ran the whole file as one transaction and it
+// rolled back), so marking them rolled back and applying the fixed file again is safe. Only names listed here are
+// touched; a database where the migration is not in the failed state answers with an error, which is ignored.
+//  - 20270105120000_sprint7_review_imports_beta: failed on Neon with 42501 "must be owner of function" (staging P3009,
+//    fixed in the migration by SET ROLE repairos_definer). Remove this entry once every database has applied it.
+const KNOWN_ATOMIC_FAILURES = ['20270105120000_sprint7_review_imports_beta'];
+for (const name of KNOWN_ATOMIC_FAILURES) {
+  try {
+    run(`pnpm --filter @repairos/db exec prisma migrate resolve --rolled-back ${name}`, env);
+  } catch {
+    console.log(`[vercel-build-api] ${name} is not a failed migration here: nothing to resolve`);
+  }
+}
+
 run('pnpm db:migrate', env);
 
 if (process.env.DEMO_SEED?.trim() === '1') run('pnpm db:seed:staging', env);
