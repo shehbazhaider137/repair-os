@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadWorkerConfig } from './config';
+import { importConsumerNotice, loadWorkerConfig } from './config';
 
 const prodEmail = { RESEND_API_KEY: 're_x', EMAIL_FROM: 'RepairOS <no-reply@example.com>' };
 
@@ -37,5 +37,28 @@ describe('worker config (M2, D6, L5)', () => {
     expect(explicit).toMatchObject({ appDatabaseUrl: 'postgresql://a@b/c?connection_limit=2', databasePool: { connectionLimit: 2, source: 'url' } });
     expect(() => loadWorkerConfig({ NODE_ENV: 'development', DATABASE_POOL_SIZE: '0' })).toThrow(/DATABASE_POOL_SIZE/);
     expect(loadWorkerConfig({ NODE_ENV: 'development' }).databasePool).toBeNull();
+  });
+
+  it('PERF-10: imports run here by default on their own pool (IMPORT_DATABASE_POOL_SIZE, default 2)', () => {
+    const base = { NODE_ENV: 'production', ...prodEmail, APP_DATABASE_URL: 'postgresql://a@b/c?sslmode=require', DATABASE_POOL_SIZE: '6' };
+    const cfg = loadWorkerConfig(base);
+    expect(cfg).toMatchObject({ importConsumer: 'worker', importConsumerWarning: null, importPoolSize: 2, importLogChunks: false });
+    expect(new URL(cfg.importDatabaseUrl!).searchParams.get('connection_limit')).toBe('2');
+    expect(new URL(cfg.importDatabaseUrl!).searchParams.get('sslmode')).toBe('require');
+    expect(new URL(cfg.appDatabaseUrl!).searchParams.get('connection_limit')).toBe('6');
+    expect(new URL(loadWorkerConfig({ ...base, IMPORT_DATABASE_POOL_SIZE: '3' }).importDatabaseUrl!).searchParams.get('connection_limit')).toBe('3');
+    expect(loadWorkerConfig({ ...base, IMPORT_CONSUMER: 'api' })).toMatchObject({ importConsumer: 'api', importDatabaseUrl: null });
+    expect(loadWorkerConfig({ ...base, IMPORT_WORKER: '0' })).toMatchObject({ importConsumer: 'none', importDatabaseUrl: null, importConsumerWarning: expect.stringContaining('deprecated') });
+    expect(loadWorkerConfig({ NODE_ENV: 'development' }).importDatabaseUrl).toBeNull();
+    expect(() => loadWorkerConfig({ ...base, IMPORT_DATABASE_POOL_SIZE: '50' })).toThrow(/IMPORT_DATABASE_POOL_SIZE/);
+    expect(loadWorkerConfig({ ...base, IMPORT_LOG_CHUNKS: '1' }).importLogChunks).toBe(true);
+  });
+
+  it('Sprint 8 review: the "not consuming imports" startup line is a warn when the worker should consume but has no database', () => {
+    const base = { NODE_ENV: 'production', ...prodEmail, APP_DATABASE_URL: 'postgresql://a@b/c' };
+    expect(importConsumerNotice(loadWorkerConfig(base))).toBeNull();
+    expect(importConsumerNotice(loadWorkerConfig({ NODE_ENV: 'development' }))).toMatchObject({ level: 'warn', message: expect.stringContaining('APP_DATABASE_URL is not set') });
+    expect(importConsumerNotice(loadWorkerConfig({ ...base, IMPORT_CONSUMER: 'api' }))).toMatchObject({ level: 'info', message: expect.stringContaining('IMPORT_CONSUMER=api') });
+    expect(importConsumerNotice(loadWorkerConfig({ NODE_ENV: 'development', IMPORT_CONSUMER: 'none' }))?.level).toBe('info');
   });
 });

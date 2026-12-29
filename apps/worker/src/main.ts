@@ -3,8 +3,9 @@
  * `maintenance` queue (daily passcode sweep, expired idempotency-key purge, webhook-event purge, import-row purge,
  * support and early-access email retries and the stuck-import sweep, scheduled here), the
  * Sprint 3 A `storage-maintenance` queue (daily object-storage clean-up) and the Sprint 3 B `message-scheduler`
- * (outbox consumer + due messages, every 15 s) and `messages` (sending) queues, and the Sprint 4 `inventory` queue
- * (hourly low-stock digest, daily stock integrity check).
+ * (outbox consumer + due messages, every 15 s) and `messages` (sending) queues, the Sprint 4 `inventory` queue
+ * (hourly low-stock digest, daily stock integrity check) and, since Sprint 8 (PERF-10), the `import` queue (customer /
+ * open-ticket import batches) with its own small database pool (IMPORT_CONSUMER, IMPORT_DATABASE_POOL_SIZE).
  */
 import {
   IDEMPOTENCY_WINDOW_MINUTES,
@@ -36,8 +37,9 @@ import { recordCronRun } from '@repairos/observability';
 import { initNodeSentry } from '@repairos/observability/node';
 import { Queue, Worker } from 'bullmq';
 import { pino } from 'pino';
-import { loadWorkerConfig } from './config';
+import { importConsumerNotice, loadWorkerConfig } from './config';
 import { processEmailJob } from './email-jobs';
+import { createImportRunner, IMPORT_QUEUE, processImportJob } from './import-jobs';
 import { processJob, QUEUE_DEFAULT, redisConnection } from './jobs';
 import { INVENTORY_QUEUE, processInventoryJob, scheduleInventoryJobs } from './inventory-jobs';
 import { MAINTENANCE_QUEUE, processMaintenanceJob, scheduleMaintenance } from './maintenance-jobs';
@@ -76,6 +78,10 @@ async function main() {
   } else {
     logger.warn('APP_DATABASE_URL is not set: invite email status will not be tracked (development/test only)');
   }
+  if (config.importConsumerWarning) logger.warn(config.importConsumerWarning);
+  // Sprint 8 review: also without a database (then the import consumer cannot start): a warn when it should consume.
+  const importNotice = importConsumerNotice(config);
+  if (importNotice) logger[importNotice.level]({ importConsumer: config.importConsumer }, importNotice.message);
 
   const markInvite = async (track: InviteEmailTracking, status: 'SENT' | 'FAILED') => {
     if (!prisma) return;
@@ -97,6 +103,8 @@ async function main() {
   // Daily clean-ups (passcode sweep, expired idempotency keys) need the database.
   let maintenanceQueue: Queue | null = null;
   let importQueue: Queue<ImportSweepJob> | null = null;
+  let importEmailQueue: Queue<SendEmailJobData> | null = null;
+  let importPrisma: PrismaClient | null = null;
   let messagesQueue: Queue<SendMessageJob> | null = null;
   let schedulerQueue: Queue | null = null;
   if (prisma) {
@@ -104,9 +112,25 @@ async function main() {
     const supportRetry = config.supportEmail ? supportEmailRetryDeps(config.supportEmail, provider, logger) : null;
     if (!supportRetry) logger.warn('SUPPORT_EMAIL is not set: unsent support emails are not retried');
     const earlyAccessRetry = config.supportEmail ? earlyAccessEmailRetryDeps(config.supportEmail, provider, logger) : null;
-    // Sprint 7 review S5: stuck import steps go back on the API's BullMQ `import` queue (its ImportWorker runs them).
+    // Sprint 7 review S5: stuck import steps go back on the BullMQ `import` queue (consumed below, PERF-10).
     const imports = new Queue<ImportSweepJob>(IMPORT_QUEUE_NAME, { connection });
     importQueue = imports;
+    // Sprint 8 (PERF-10): import batches run here, on their own pool, one at a time per process.
+    if (config.importDatabaseUrl) {
+      importPrisma = createPrismaClient(config.importDatabaseUrl);
+      await assertAppRole(importPrisma);
+      logger.info({ connectionLimit: config.importPoolSize }, 'import consumer: own database pool (IMPORT_DATABASE_POOL_SIZE)');
+      importEmailQueue = new Queue<SendEmailJobData>(EMAIL_QUEUE, { connection });
+      const runner = createImportRunner({
+        prisma: importPrisma,
+        imports,
+        emails: importEmailQueue,
+        appUrl: loadNotifyConfig().appUrl,
+        logger,
+        logChunks: config.importLogChunks,
+      });
+      workers.push(new Worker<ImportSweepJob>(IMPORT_QUEUE, (job) => processImportJob(job, runner, logger), { connection, concurrency: 1 }));
+    }
     maintenanceQueue = new Queue(MAINTENANCE_QUEUE, { connection });
     await scheduleMaintenance(maintenanceQueue);
     workers.push(
@@ -240,12 +264,14 @@ async function main() {
     await Promise.all(workers.map((w) => w.close()));
     await maintenanceQueue?.close();
     await importQueue?.close();
+    await importEmailQueue?.close();
     await messagesQueue?.close();
     await schedulerQueue?.close();
     await storageQueue?.close();
     await inventoryQueue?.close();
     await digestEmailQueue?.close();
     await prisma?.$disconnect();
+    await importPrisma?.$disconnect();
     await obs.flush(2000);
     process.exit(0);
   }

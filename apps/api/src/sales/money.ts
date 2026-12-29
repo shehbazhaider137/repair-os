@@ -21,7 +21,6 @@ import { apiError, validationFailed } from '../common/errors';
 import type { PrismaService } from '../prisma/prisma.service';
 import { requireSalesKey, runIdempotent } from '../registers/idempotency';
 import { firstName } from '../registers/session-read';
-import { lockRegisterSession } from '../repair/locks';
 
 export { firstName, requireSalesKey, runIdempotent };
 
@@ -79,12 +78,18 @@ export interface OpenSession {
  */
 export async function requireOpenSession(tx: ScopedTx, sessionId: string | null | undefined): Promise<OpenSession> {
   if (!sessionId) throw apiError('REGISTER_SESSION_REQUIRED');
-  const locked = await lockRegisterSession(tx, sessionId, 'share');
+  // PERF-11: the lock (FOR SHARE OF the session row only; level 1d, as `lockRegisterSession`), the session and its
+  // register's name in one statement. The locked row is the committed one (see ../repair/locks `lockStatusRows`).
+  const rows = await tx.$queryRaw<{ id: string; status: string; registerId: string; number: number; registerName: string | null }[]>`
+    SELECT rs."id", rs."status", rs."registerId", rs."number", rg."name" AS "registerName"
+      FROM "register_sessions" rs
+      LEFT JOIN "registers" rg ON rg."shopId" = rs."shopId" AND rg."id" = rs."registerId"
+     WHERE rs."id" = ${sessionId} AND rs."shopId" = app_current_shop_id()
+       FOR SHARE OF rs`;
+  const locked = rows[0];
   if (!locked) throw apiError('REGISTER_SESSION_REQUIRED');
-  const s = await tx.registerSession.findFirst({ where: { id: sessionId }, select: { id: true, registerId: true, number: true } });
-  const reg = await tx.register.findFirst({ where: { id: locked.registerId }, select: { name: true } });
-  if (locked.status !== 'OPEN') throw apiError('REGISTER_SESSION_CLOSED', { register: reg?.name ?? 'The register' });
-  return { id: s!.id, registerId: s!.registerId, number: s!.number, registerName: reg?.name ?? '' };
+  if (locked.status !== 'OPEN') throw apiError('REGISTER_SESSION_CLOSED', { register: locked.registerName ?? 'The register' });
+  return { id: locked.id, registerId: locked.registerId, number: locked.number, registerName: locked.registerName ?? '' };
 }
 
 // ---------- Sales settings ----------

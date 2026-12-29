@@ -5,11 +5,12 @@ import { IMPORT_QUEUE, type ImportJob, redisConnection } from '../jobs/transport
 import { ImportRunner } from './import-runner';
 
 /**
- * Sprint 7 §3.3.2 with QUEUE_TRANSPORT=bullmq (local development, always-on hosts): the API process consumes the
- * `import` queue itself (the runner needs the API's line, tax and counter helpers, which apps/worker doesn't have).
- * One job at a time per process; the runner's per-batch advisory lock makes several API processes safe. Off with
- * IMPORT_WORKER=0 and in tests (they drive ImportRunner directly). On Vercel the `repairos-import` queue consumer
- * (apps/api/api/queues/import.js) runs the same runner.
+ * Sprint 7 §3.3.2 / Sprint 8 PERF-10: the API-side FALLBACK consumer of the BullMQ `import` queue. Since Sprint 8
+ * apps/worker consumes it by default (IMPORT_CONSUMER=worker, its own small pool), so imports never share the API's
+ * pool or event loop. This runs only with QUEUE_TRANSPORT=bullmq and IMPORT_CONSUMER=api (a host with no always-on
+ * worker), never in tests (they drive ImportRunner directly). One job at a time per process; the runner's per-batch
+ * advisory lock makes several consumers safe. On Vercel the `repairos-import` queue function
+ * (apps/api/api/queues/import.js) runs the same runner in its own function instances.
  */
 @Injectable()
 export class ImportWorker implements OnModuleInit, OnModuleDestroy {
@@ -23,6 +24,7 @@ export class ImportWorker implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit(): void {
     if (!this.config.importWorker) return;
+    this.logger.log('IMPORT_CONSUMER=api: this API process consumes the import queue (fallback; apps/worker is the default)');
     this.worker = new Worker<ImportJob>(
       IMPORT_QUEUE,
       async (job) => {

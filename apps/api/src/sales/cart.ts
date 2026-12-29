@@ -31,14 +31,14 @@ import {
   type SaleTotals,
   type TaxClass,
 } from '@repairos/contracts';
-import type { Customer, ScopedTx, Ticket } from '@repairos/db';
+import { type Customer, fromJsonRow, fromJsonRows, type Payment, type Product, type QuoteRevision, type ScopedTx, type Service, type Ticket, type TicketItem } from '@repairos/db';
 import type { Actor } from '../auth/auth-context';
 import { ApiException, apiError, notFound, validationFailed } from '../common/errors';
-import { preventNegativeStock } from '../inventory/ticket-stock';
+import { userRefOf } from '../repair/detail-bundle';
 import type { ShopInfo } from '../repair/read';
-import { userRefs } from '../repair/read';
-import type { SalesSettingsRow } from './money';
-import { depositSummaries } from './sales-read';
+import { cartBundle } from './cart-bundle';
+import { firstName, type SalesSettingsRow } from './money';
+import { depositSummaryDtos } from './sales-read';
 
 type ParsedOrderDiscount = { amountMinor?: number; percentBp?: number; reason: { code: PriceChangeReason; note: string | null } };
 
@@ -109,7 +109,15 @@ export async function buildSale(tx: ScopedTx, actor: Actor, shop: ShopInfo, sett
 
   // ---------- Tickets (CO2, E3, E5) ----------
   const ticketIds = [...new Set(input.ticketIds)];
-  const ticketRows = ticketIds.length ? await tx.ticket.findMany({ where: { id: { in: ticketIds } } }) : [];
+  const serviceIds = input.lines.filter((l): l is Extract<CartLineInput, { kind: 'SERVICE' }> => l.kind === 'SERVICE').map((l) => l.serviceId);
+  // PERF-11: every read below in one statement (see ./cart-bundle).
+  const bundle = await cartBundle(tx, {
+    ticketIds,
+    productIds: [...new Set(input.lines.flatMap((l) => (l.kind === 'PRODUCT' ? [l.productId] : [])))],
+    serviceIds,
+    customerId: input.customerId ?? null,
+  });
+  const ticketRows = fromJsonRows<Ticket>('Ticket', bundle.tickets);
   const ticketBy = new Map(ticketRows.map((t) => [t.id, t]));
   const tickets = ticketIds.map((id) => ticketBy.get(id)).filter((t): t is Ticket => !!t);
   for (const id of ticketIds) if (!ticketBy.has(id)) problem({ code: 'NOT_FOUND', ticketId: id, message: "This ticket doesn't exist." });
@@ -119,21 +127,14 @@ export async function buildSale(tx: ScopedTx, actor: Actor, shop: ShopInfo, sett
   const pricesIncludeTax = tickets[0]?.pricesIncludeTax ?? shop.pricesIncludeTax;
   const modeText = (incl: boolean) => (incl ? 'including tax' : 'excluding tax');
 
-  const [items, statuses, invoices, depositRows, approved, accessories, devices] = await Promise.all([
-    tickets.length ? tx.ticketItem.findMany({ where: { ticketId: { in: ticketIds } }, orderBy: [{ position: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] }) : [],
-    tx.ticketStatus.findMany({ where: { id: { in: tickets.map((t) => t.statusId) } }, select: { id: true, name: true } }),
-    tickets.some((t) => t.invoiceId)
-      ? tx.invoice.findMany({ where: { id: { in: tickets.map((t) => t.invoiceId).filter((x): x is string => !!x) } }, select: { id: true, numberDisplay: true } })
-      : [],
-    tickets.length ? tx.payment.findMany({ where: { ticketId: { in: ticketIds }, kind: { in: ['DEPOSIT', 'DEPOSIT_RETURN'] } } }) : [],
-    tickets.length ? tx.quoteRevision.findMany({ where: { ticketId: { in: ticketIds }, state: 'APPROVED' }, orderBy: { number: 'desc' } }) : [],
-    tickets.length ? tx.ticketAccessory.findMany({ where: { ticketId: { in: ticketIds } }, orderBy: { createdAt: 'asc' } }) : [],
-    tickets.length ? tx.device.findMany({ where: { id: { in: tickets.map((t) => t.deviceId) } }, select: { id: true, brand: true, model: true } }) : [],
-  ]);
-  const statusName = new Map(statuses.map((s) => [s.id, s.name]));
-  const invoiceNo = new Map(invoices.map((i) => [i.id, i.numberDisplay]));
-  const deviceBy = new Map(devices.map((d) => [d.id, d]));
-  const techs = await userRefs(tx, tickets.map((t) => t.assigneeUserId));
+  const items = fromJsonRows<TicketItem>('TicketItem', bundle.items);
+  const depositRows = fromJsonRows<Payment>('Payment', bundle.deposits);
+  const approved = fromJsonRows<QuoteRevision>('QuoteRevision', bundle.approved);
+  const accessories = bundle.accessories;
+  const statusName = new Map(bundle.statuses.map((s) => [s.id, s.name]));
+  const invoiceNo = new Map(bundle.invoices.map((i) => [i.id, i.numberDisplay]));
+  const deviceBy = new Map(bundle.devices.map((d) => [d.id, d]));
+  const techs = new Map(bundle.users.map((u) => [u.userId, userRefOf(u.userId, u)]));
 
   for (const t of tickets) {
     const mine = items.filter((i) => i.ticketId === t.id);
@@ -163,15 +164,9 @@ export async function buildSale(tx: ScopedTx, actor: Actor, shop: ShopInfo, sett
   const productIds = new Set<string>();
   for (const i of items) if (i.productId) productIds.add(i.productId);
   for (const l of input.lines) if (l.kind === 'PRODUCT') productIds.add(l.productId);
-  const serviceIds = input.lines.filter((l): l is Extract<CartLineInput, { kind: 'SERVICE' }> => l.kind === 'SERVICE').map((l) => l.serviceId);
-  const [products, services, levels] = await Promise.all([
-    productIds.size ? tx.product.findMany({ where: { id: { in: [...productIds] } } }) : [],
-    serviceIds.length ? tx.service.findMany({ where: { id: { in: serviceIds } } }) : [],
-    productIds.size ? tx.stockLevel.groupBy({ by: ['productId'], where: { productId: { in: [...productIds] } }, _sum: { onHand: true } }) : [],
-  ]);
-  const productBy = new Map(products.map((p) => [p.id, p]));
-  const serviceBy = new Map(services.map((s) => [s.id, s]));
-  const onHand = new Map(levels.map((l) => [l.productId, l._sum.onHand ?? 0]));
+  const productBy = new Map(fromJsonRows<Product>('Product', bundle.products).map((p) => [p.id, p]));
+  const serviceBy = new Map(fromJsonRows<Service>('Service', bundle.services).map((s) => [s.id, s]));
+  const onHand = new Map(bundle.levels.map((l) => [l.productId, l.onHand ?? 0]));
 
   for (const t of tickets) {
     const mine = items.filter((i) => i.ticketId === t.id);
@@ -372,7 +367,7 @@ export async function buildSale(tx: ScopedTx, actor: Actor, shop: ShopInfo, sett
   const total = sale.totals.totalMinor;
 
   // ---------- Stock warnings (SA1.4) ----------
-  const prevent = await preventNegativeStock(tx);
+  const prevent = bundle.preventNegativeStock ?? false;
   const requested = new Map<string, number>();
   for (const l of lines) if (l.ticketId === null && l.productId && l.tracked) requested.set(l.productId, (requested.get(l.productId) ?? 0) + l.quantity);
   const stockWarnings = [...requested]
@@ -380,11 +375,17 @@ export async function buildSale(tx: ScopedTx, actor: Actor, shop: ShopInfo, sett
     .map(([pid, q]) => ({ productId: pid, name: productBy.get(pid)?.name ?? '', available: onHand.get(pid) ?? 0, requested: q, blocks: prevent }));
 
   // ---------- Customer ----------
-  const customer = customerId ? await tx.customer.findFirst({ where: { id: customerId } }) : null;
+  // The bundle resolved the same customer id (first found ticket's, else the input's): only re-read if it did not.
+  const customer = !customerId
+    ? null
+    : bundle.customerId === customerId
+      ? bundle.customer && fromJsonRow<Customer>('Customer', bundle.customer)
+      : await tx.customer.findFirst({ where: { id: customerId } });
   if (customerId && !customer) problem({ code: 'NOT_FOUND', message: "This customer doesn't exist." });
   const email = customer && !customer.erasedAt ? customer.email : null;
 
   const canSell = hasPermission(actor.role, 'pos.sell');
+  const depositorNames = new Map([...techs].map(([id, u]) => [id, firstName(u.name)]));
   const previewTickets: SalePreviewTicket[] = await Promise.all(
     tickets.map(async (t) => {
       const mineDeposits = depositRows.filter((p) => p.ticketId === t.id);
@@ -404,7 +405,7 @@ export async function buildSale(tx: ScopedTx, actor: Actor, shop: ShopInfo, sett
         pickupSignatureMode: shop.signatureModes.pickup,
         approvedQuoteTotalMinor: rev?.totalMinor ?? null,
         approvedQuoteRevision: rev?.number ?? null,
-        deposits: await depositSummaries(tx, mineDeposits, canSell),
+        deposits: depositSummaryDtos(mineDeposits, depositorNames, canSell),
         depositNetMinor: Math.max(0, mineDeposits.reduce((s, p) => s + p.amountMinor, 0)),
       };
     }),

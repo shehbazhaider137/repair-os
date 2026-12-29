@@ -33,8 +33,13 @@ export const importKindParamOf = (k: ImportBatchKind): ImportKindParam => (k ===
 /** ≤ 4 MB (Vercel body limit) for both kinds (IM3.4, IM4.3). */
 export const IMPORT_MAX_BYTES = 4 * 1024 * 1024;
 export const IMPORT_MAX_ROWS: Record<ImportKindParam, number> = { customers: 20_000, tickets: 2_000 };
-/** Rows per background chunk; each chunk is one transaction (G16). */
+/** Rows per stored dry-run chunk (Redis preview pages) and per page of the errors CSV. */
 export const IMPORT_CHUNK_ROWS = 500;
+/**
+ * Rows per transaction of the background commit (G16). Sprint 8 (PERF-10): 100 (was IMPORT_CHUNK_ROWS, 500; one
+ * 500-row chunk stayed open 95 s under load and held customer / counter locks that long).
+ */
+export const IMPORT_COMMIT_CHUNK_ROWS = 100;
 /** Undo is offered for 7 days after completion (G17); batch rows are purged after the same period. */
 export const IMPORT_UNDO_DAYS = 7;
 export const IMPORT_ROW_RETENTION_DAYS = 7;
@@ -49,7 +54,7 @@ export const IMPORT_STUCK_MINUTES = 10;
 export const IMPORT_UNDO_STUCK_MINUTES = 15;
 /** Undo deletes at most this many customers (with their devices) per transaction (S5: fits the function limit). */
 export const IMPORT_UNDO_CHUNK = 1000;
-/** BullMQ queue and job name of import steps (the API's ImportWorker consumes it; apps/worker's sweeper adds to it). */
+/** BullMQ queue and job name of import steps (apps/worker consumes it, or the API with IMPORT_CONSUMER=api; the sweeper adds to it). */
 export const IMPORT_QUEUE_NAME = 'import';
 export const IMPORT_JOB_NAME = 'import-batch';
 export const IMPORT_JOB_OPTIONS = { attempts: 3, backoff: { type: 'exponential' as const, delay: 5000 }, removeOnComplete: 100, removeOnFail: 500 };

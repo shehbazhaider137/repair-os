@@ -53,6 +53,7 @@ import {
   type ScopedTx,
   type Ticket,
   type TicketEventDataByType,
+  type TicketStatus,
   TxRetryError,
 } from '@repairos/db';
 import type { Actor } from '../auth/auth-context';
@@ -63,7 +64,7 @@ import { CONFIG, type AppConfig } from '../config';
 import { insertCustomer } from '../customers/customer-write';
 import { insertDevice, setDevicePasscode } from '../devices/devices.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { lockCustomers, lockDevices, lockStatuses, lockTickets } from '../repair/locks';
+import { lockCustomers, lockDevices, lockInitialStatus, lockStatuses, lockStatusRows, lockTicketRow, lockTickets } from '../repair/locks';
 import { deletePasscodeOfReleasedDevice, deletePasscodeOnClose, lockDevice } from '../repair/passcode';
 import { loadShopInfo, refreshCustomerCounters, type ShopInfo, ticketDetail, userRefs, withAssignedNumber } from '../repair/read';
 import { toNoteDto } from './ticket-query.service';
@@ -146,8 +147,8 @@ export class TicketsService {
 
   /** Row-locks the ticket (FOR NO KEY UPDATE) and reads it: guards re-check the current state under the lock. */
   private async lockedTicket(tx: ScopedTx, id: string) {
-    await lockTickets(tx, [id], 'update');
-    const t = await tx.ticket.findFirst({ where: { id } });
+    // PERF-11: lock and read in one statement (the row as committed by the lock's previous holder).
+    const t = await lockTicketRow(tx, id);
     if (!t) throw notFound();
     return t;
   }
@@ -158,11 +159,18 @@ export class TicketsService {
    * row; if the locked row needs a lock that was not taken (it moved to another customer or status meanwhile), the
    * transaction is rerun (TxRetryError). Holding one lock too many is harmless.
    */
-  private async lockTicketWrite(tx: ScopedTx, id: string, plan: (t: Ticket) => TicketLockPlan = () => ({})): Promise<Ticket> {
+  /** `lockedStatuses`: filled with the status rows locked FOR SHARE (PERF-11: read by the lock statement itself). */
+  private async lockTicketWrite(
+    tx: ScopedTx,
+    id: string,
+    plan: (t: Ticket) => TicketLockPlan = () => ({}),
+    lockedStatuses?: Map<string, TicketStatus>,
+  ): Promise<Ticket> {
     const pre = await tx.ticket.findFirst({ where: { id } });
     if (!pre) throw notFound();
     const want = plan(pre);
-    await lockStatuses(tx, want.statuses ?? [], 'share');
+    if (lockedStatuses) for (const s of await lockStatusRows(tx, want.statuses ?? [])) lockedStatuses.set(s.id, s);
+    else await lockStatuses(tx, want.statuses ?? [], 'share');
     await lockCustomers(tx, [pre.customerId, ...(want.customers ?? [])]);
     const t = await this.lockedTicket(tx, id);
     const got = plan(t);
@@ -232,9 +240,9 @@ export class TicketsService {
       if (exempt.length) throw forbiddenFields(exempt);
 
       // Locks in the lock order (../repair/locks): INITIAL status → customer → warranty ticket(s) → device → number.
-      const initialRef = await tx.ticketStatus.findFirst({ where: { systemRole: 'INITIAL' }, select: { id: true } });
-      if (!initialRef) throw new Error('Shop has no INITIAL status');
-      await lockStatuses(tx, [initialRef.id], 'share');
+      // PERF-11: the INITIAL status is found, locked FOR SHARE and read (as committed) in one statement.
+      const initial = await lockInitialStatus(tx);
+      if (!initial) throw new Error('Shop has no INITIAL status');
 
       // Customer
       let customerId: string;
@@ -263,8 +271,9 @@ export class TicketsService {
 
       // Sprint 3 (SG1, PH1.3): the intake signature setting, then the staged uploads this check-in claims (lock order
       // level 4b, before the device). A failed check-in rolls the claim back, so the uploads can be used again.
-      const signatureMode = (await tx.shopTicketSettings.findFirst({ select: { intakeSignature: true } }))?.intakeSignature as SignatureMode | undefined;
-      if (signatureMissing(signatureMode ?? 'OFF', !!input.intakeSignature)) throw apiError('SIGNATURE_REQUIRED');
+      // PERF-11: the setting as loadShopInfo read it (a missing settings row is OPTIONAL there and OFF before: both
+      // never require a signature).
+      if (signatureMissing(shop.signatureModes.intake, !!input.intakeSignature)) throw apiError('SIGNATURE_REQUIRED');
       const signatureTerms = input.intakeSignature ? await tx.termsVersion.findFirst({ where: { id: input.intakeSignature.termsVersionId } }) : null;
       if (input.intakeSignature && !signatureTerms) throw notFound('Terms version not found');
       const stagedPhotos = await this.attachments.claimStaged(tx, actor, input.stagedAttachmentIds ?? [], 'TICKET_PHOTO', now);
@@ -306,9 +315,6 @@ export class TicketsService {
         warrantyRoot = original.warrantyOfTicketId ?? original.id;
       }
 
-      // Read under the status lock: the category is the committed one.
-      const initial = await tx.ticketStatus.findFirst({ where: { id: initialRef.id } });
-      if (!initial) throw new Error('Shop has no INITIAL status');
       // PERF-07: provisional number; the real one is assigned last (below). Nothing here may use `ticket.number`.
       const ticket = await createWithProvisionalNumber((provisional) => tx.ticket.create({
         data: {
@@ -325,6 +331,8 @@ export class TicketsService {
           conditionNotes: input.conditionNotes,
           accessoriesOther: input.accessories.includes('OTHER') ? input.accessoriesOther : null,
           estimateMinor: input.estimate?.amountMinor ?? null,
+          // PERF-11: without lines the quote total is the estimate (what finishLineWrite would write; skipped then).
+          quoteTotalMinor: input.estimate?.amountMinor ?? null,
           currency: shop.currency,
           dueAt: new Date(due.dueAt),
           dueHasTime: due.dueHasTime,
@@ -356,8 +364,8 @@ export class TicketsService {
         }
         // Sprint 4 (C3): tracked parts leave stock at check-in, in one pass after the device lock (the number comes last).
         await applyLineStock(tx, ctx, added);
+        await finishLineWrite(tx, ticket, false);
       }
-      await finishLineWrite(tx, ticket, false);
       for (const p of stagedPhotos) {
         await this.attachments.insertPhoto(tx, actor, ticket.id, AttachmentsService.stagedFile(p), { visibility: p.visibility, caption: p.caption, containsPersonalData: p.containsPersonalData }, now);
       }
@@ -371,7 +379,8 @@ export class TicketsService {
           now,
         );
       }
-      await refreshCustomerCounters(tx, [customerId]);
+      // The customer was inserted by this transaction or locked FOR UPDATE above.
+      await refreshCustomerCounters(tx, [customerId], { locked: true });
       if (idempotencyKey) {
         await tx.ticketIdempotencyKey.updateMany({ where: { userId: actor.userId, key: idempotencyKey }, data: { ticketId: ticket.id } });
       }
@@ -584,8 +593,9 @@ export class TicketsService {
       const unpaidSession = await collectUnpaidSession(tx, input.unpaid);
       // Target status FOR SHARE (and the current one, which a close stores as statusIdBeforeClose): a concurrent
       // re-categorisation waits for this change, or commits first and the read below sees the new category.
-      const t = await this.lockTicketWrite(tx, id, (row) => ({ statuses: [input.statusId, row.statusId] }));
-      const target = await tx.ticketStatus.findFirst({ where: { id: input.statusId } });
+      const locked = new Map<string, TicketStatus>();
+      const t = await this.lockTicketWrite(tx, id, (row) => ({ statuses: [input.statusId, row.statusId] }), locked);
+      const target = locked.get(input.statusId);
       if (!target) throw notFound();
       const r = canTransition({ category: t.statusCategory as StatusCategory, id: t.statusId }, { ...target, category: target.category as StatusCategory }, {
         role: actor.role,
@@ -648,7 +658,8 @@ export class TicketsService {
       }
       if (r.closes) {
         await deletePasscodeOnClose(tx, { shopId: actor.shopId, ticketId: id, deviceId: t.deviceId, settingOn: shop.deletePasscodeOnClose });
-        await refreshCustomerCounters(tx, [t.customerId]);
+        // lockTicketWrite holds the ticket's customer FOR UPDATE (it reruns the transaction otherwise).
+        await refreshCustomerCounters(tx, [t.customerId], { locked: true });
       }
       return ticketDetail(tx, id, shop, now, lineViewer(actor));
     }

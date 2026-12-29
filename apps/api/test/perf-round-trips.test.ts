@@ -115,9 +115,9 @@ describe('PERF-01 round trips per request', () => {
   });
 
   it('GET /api/tickets/:id', async () => {
-    // Before: 29 statements, 35 round trips.
+    // Before PERF-01: 29 statements, 35 round trips. PERF-01: 20 / 25. PERF-11: the detail is one statement (`detailBundle`).
     const u = await measure(() => A.owner.agent.get(`/api/tickets/${ticket.id}`), 200);
-    expectWithin(u, { statements: 20, roundTrips: 25, transactions: 2 });
+    expectWithin(u, { statements: 4, roundTrips: 9, transactions: 2 });
   });
 
   it('GET /api/tickets', async () => {
@@ -128,9 +128,11 @@ describe('PERF-01 round trips per request', () => {
 
   it('POST /api/tickets/:id/status', async () => {
     const st = await statuses(A.owner.agent);
-    // Writes: auth + the read-only guard's billing snapshot (its own transaction) + the write transaction.
+    // PERF-11: was 29 statements, 37 round trips, 3 transactions. Writes: the auth batch (with the read-only guard's
+    // billing snapshot since PERF-11) + the write transaction (shop, ticket, statuses locked and read, customer, ticket
+    // locked and read, update, event, the detail in one statement).
     const u = await measure(() => A.owner.agent.post(`/api/tickets/${ticket.id}/status`).send({ statusId: st['In repair']!.id }), 200);
-    expectWithin(u, { statements: 29, roundTrips: 37, transactions: 3 });
+    expectWithin(u, { statements: 11, roundTrips: 17, transactions: 2 });
   });
 
   it('POST /api/tickets (check-in)', async () => {
@@ -139,7 +141,30 @@ describe('PERF-01 round trips per request', () => {
       // checkInNew throws on a non-201: wrap it so measure() still sees a response.
       return { status: 201, body: await t } as unknown as Response;
     }, 201);
-    expectWithin(u, { statements: 36, roundTrips: 44, transactions: 3 });
+    // PERF-11: was 36 statements, 44 round trips, 3 transactions.
+    expectWithin(u, { statements: 15, roundTrips: 21, transactions: 2 });
+  });
+
+  it('POST /api/tickets (check-in of a returning customer with an Idempotency-Key, as the load test does)', async () => {
+    const u = await measure(
+      () =>
+        A.owner.agent
+          .post('/api/tickets')
+          .set('Idempotency-Key', key())
+          .send({ customerId: ticket.customer.id, deviceId: ticket.device.id, issues: [{ code: 'BATTERY' }] }),
+      201,
+    );
+    // PERF-11: was 40 statements, 48 round trips, 3 transactions.
+    expectWithin(u, { statements: 19, roundTrips: 25, transactions: 2 });
+  });
+
+  it('POST /api/tickets/:id/status (collect: closes the ticket, passcode rule, customer counters)', async () => {
+    const st = await statuses(A.owner.agent);
+    const t = await checkInNew(A.owner.agent);
+    expect((await A.owner.agent.post(`/api/tickets/${t.id}/status`).send({ statusId: st['Ready for pickup']!.id })).status).toBe(200);
+    const u = await measure(() => A.owner.agent.post(`/api/tickets/${t.id}/status`).send({ statusId: st['Collected']!.id }), 200);
+    // PERF-11: was 38 statements, 46 round trips, 3 transactions.
+    expectWithin(u, { statements: 17, roundTrips: 23, transactions: 2 });
   });
 
   it('POST /api/sales/checkout', async () => {
@@ -154,7 +179,9 @@ describe('PERF-01 round trips per request', () => {
       tenders: [{ method: 'CASH', amountMinor: p.totals.amountToPayMinor, tenderedMinor: p.totals.amountToPayMinor }],
     };
     const u = await measure(() => A.owner.agent.post('/api/sales/checkout').set('Idempotency-Key', key()).send(body), 201);
-    expectWithin(u, { statements: 55, roundTrips: 63, transactions: 3 });
+    // PERF-11: was 55 statements, 63 round trips, 3 transactions (the cart reads, the session and the invoice detail are
+    // now one statement each).
+    expectWithin(u, { statements: 23, roundTrips: 29, transactions: 2 });
   });
 });
 

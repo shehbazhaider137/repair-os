@@ -8,7 +8,8 @@
  *  - N6: "Paid before RepairOS" only against an imported deposit and never above it (deposit + checkout);
  *  - N7: errors.csv after the 7-day purge is 410 IMPORT_ERRORS_PURGED, the detail says so, resume is refused;
  *  - early access: a failed send leaves `emailedAt` null with 1 attempt; the daily retry sends it once;
- *  - tenant isolation of the new routes and of the sweeper's cross-shop function.
+ *  - tenant isolation of the new routes and of the sweeper's cross-shop function;
+ *  - SQL clock audit: the sweeper lists stuck batches as of its own `now` (the time it re-checks with).
  */
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import {
@@ -19,7 +20,7 @@ import {
   type ImportBatchListResponse,
   type SalesSettings,
 } from '@repairos/contracts';
-import { IMPORT_UNDO_RESTORED_MESSAGE, PrismaClient, tenantDb } from '@repairos/db';
+import { dueStaleImports, IMPORT_UNDO_RESTORED_MESSAGE, PrismaClient, sweepStaleImports, tenantDb } from '@repairos/db';
 import type { EmailProvider } from '@repairos/email';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -146,7 +147,7 @@ describe('S3: rows naming the same new customer share one customer', () => {
     expect((await adminDb.customer.findUniqueOrThrow({ where: { id: jo } })).openTicketCount).toBe(3);
   });
 
-  it('across chunks: row 2 and row 502 (another 500-row chunk) share the customer', async () => {
+  it('across chunks: row 2 and row 502 (another chunk) share the customer', async () => {
     const shop = await ownerWithShop(app, { shopName: 'S3 chunks' });
     const ph = phone();
     const rows = [
@@ -382,10 +383,41 @@ describe('S5: stuck imports have a way out', () => {
     await z.agent.post(`/api/imports/${id}/cancel`).expect(404);
     expect((await detail(a.agent, id)).status).toBe('QUEUED');
     const zDb = tenantDb(appDb, { shopId: z.shopId, userId: z.userId });
-    await expect(zDb.tx((tx) => tx.$queryRaw`SELECT * FROM app_stale_import_batches(10, 15, 100)`)).rejects.toThrow(/not a tenant transaction/);
+    await expect(zDb.tx((tx) => tx.$queryRaw`SELECT * FROM app_stale_import_batches(NULL, 10, 15, 100)`)).rejects.toThrow(/not a tenant transaction/);
     // Without a context it lists ids only, from every shop.
-    const listed = await appDb.$queryRaw<{ id: string; shopId: string; status: string; undoStarted: boolean }[]>`SELECT * FROM app_stale_import_batches(10, 15, 500)`;
+    const listed = await appDb.$queryRaw<{ id: string; shopId: string; status: string; undoStarted: boolean }[]>`SELECT * FROM app_stale_import_batches(NULL, 10, 15, 500)`;
     expect(listed.find((x) => x.id === id)).toEqual({ id, shopId: a.shopId, status: 'QUEUED', undoStarted: false });
+    // Sprint 8 review: the Sprint 7 3-argument form (kept one release for a rolling deploy) = p_now NULL, same guard.
+    const legacy = await appDb.$queryRaw<{ id: string; shopId: string; status: string; undoStarted: boolean }[]>`SELECT * FROM app_stale_import_batches(10, 15, 500)`;
+    expect(legacy.find((x) => x.id === id)).toEqual({ id, shopId: a.shopId, status: 'QUEUED', undoStarted: false });
+    await expect(zDb.tx((tx) => tx.$queryRaw`SELECT * FROM app_stale_import_batches(10, 15, 100)`)).rejects.toThrow(/not a tenant transaction/);
+    await a.agent.post(`/api/imports/${id}/cancel`).expect(202);
+  });
+
+  it('one clock (SQL clock audit): the stuck list is as of the sweeper\'s own time, to the millisecond, as its re-check is', async () => {
+    const a = await ownerWithShop(app, { shopName: 'S5 sweeper clock' });
+    const id = await commit(a.agent, (await preview(a.agent, 'customers', people(1))).previewId);
+    importJobs([id]);
+    const { updatedAt } = await adminDb.importBatch.findUniqueOrThrow({ where: { id }, select: { updatedAt: true } });
+    const bounds = { activeMinutes: 10, undoMinutes: 15, limit: 500 };
+    const listedAt = async (at: Date) => (await dueStaleImports(appDb, bounds, at)).some((x) => x.id === id);
+    // Exactly 10 minutes quiet is not stuck yet; 1 ms later it is (the caller's time, no rounding, no database clock).
+    expect(await listedAt(new Date(updatedAt.getTime() + 10 * 60_000))).toBe(false);
+    expect(await listedAt(new Date(updatedAt.getTime() + 10 * 60_000 + 1))).toBe(true);
+    // NULL = the database's time: the batch is fresh.
+    const byDb = await appDb.$queryRaw<{ id: string }[]>`SELECT "id" FROM app_stale_import_batches(NULL, 10, 15, 500)`;
+    expect(byDb.some((x) => x.id === id)).toBe(false);
+
+    // The sweeper lists and re-checks with the same `now`: a batch stuck as of that time is re-sent, not listed by one
+    // clock and then skipped by the other ("moved since it was listed").
+    const at = new Date(updatedAt.getTime() + 10 * 60_000 + 1);
+    const sent: { batchId: string; op: string }[] = [];
+    const r = await sweepStaleImports(appDb, { ...bounds, now: () => at, enqueue: async (j) => void sent.push({ batchId: j.batchId, op: j.op }) });
+    expect(r.failed).toBe(0);
+    expect(sent).toContainEqual({ batchId: id, op: 'run' });
+    expect((await auditOf(adminDb, a.shopId, 'import.recovered'))[0]).toMatchObject({ after: { batchId: id, action: 'REQUEUED' } });
+    expect((await adminDb.importBatch.findUniqueOrThrow({ where: { id } })).updatedAt).toEqual(at);
+    await age(id, 22); // `at` is 10 minutes ahead: stuck again as of the real time, so it can be cancelled
     await a.agent.post(`/api/imports/${id}/cancel`).expect(202);
   });
 });

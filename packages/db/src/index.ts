@@ -13,8 +13,16 @@ export * from './storage-cleanup';
 export * from './support-emails';
 export * from './early-access-emails';
 export * from './import-sweep';
+export * from './audit';
+export * from './customer-counters';
+export * from './locks';
+export * from './imports/match';
+export * from './imports/undo-blockers';
+export * from './imports/runner';
+export * from './imports/consumer-env';
 export * from './tenant';
 export * from './tickets';
+export * from './json-row';
 
 /**
  * Creates a Prisma client. Pass the app-role URL (APP_DATABASE_URL) in the API so RLS applies;
