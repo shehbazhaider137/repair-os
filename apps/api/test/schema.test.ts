@@ -137,9 +137,7 @@ const SECURITY_DEFINER_FUNCTIONS: Record<string, string> = {
   app_record_webhook_event: 'provider webhook dedupe',
   app_search_customers: 'search, scoped to app_current_shop_id()',
   app_search_devices: 'search, scoped to app_current_shop_id()',
-  // Two overloads: (p_now, active, undo, limit) and, for one release (Sprint 8 review; drop in Sprint 9), the Sprint 7
-  // (active, undo, limit) wrapper that calls it with p_now NULL so an old sweeper keeps working during a deploy.
-  app_stale_import_batches: 'import sweeper (review S5): stuck batch ids + shopId across shops; refuses a tenant transaction (+ Sprint 7 3-argument wrapper, one release)',
+  app_stale_import_batches: 'import sweeper (review S5): stuck batch ids + shopId across shops; refuses a tenant transaction',
   app_stock_integrity_check: 'stock check of ONE shop (SEC-12: NULL no longer means every shop)',
   app_stock_integrity_check_all: 'nightly all-shops stock check; refuses a tenant transaction (SEC-12)',
   app_support_emails_due: 'daily support-email retry: due request ids + shopId; refuses a tenant transaction',
@@ -155,12 +153,11 @@ describe('schema: SECURITY DEFINER allow-list (SEC-11, SEC-12)', () => {
     expect(rows.map((r) => r.name)).toEqual(Object.keys(SECURITY_DEFINER_FUNCTIONS).sort());
   });
 
-  it('Sprint 8 review: app_stale_import_batches has exactly the 4-argument function and the Sprint 7 3-argument wrapper, both DEFINER-owned', async () => {
+  it('Sprint 9: app_stale_import_batches has exactly the 4-argument function (the Sprint 7 3-argument wrapper is dropped), DEFINER-owned', async () => {
     const rows = await admin.$queryRaw<{ sig: string; owner: string; secdef: boolean }[]>`
       SELECT p.oid::regprocedure::text AS sig, pg_get_userbyid(p.proowner) AS owner, p.prosecdef AS secdef FROM pg_proc p
        WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'app_stale_import_batches' ORDER BY p.pronargs`;
     expect(rows).toEqual([
-      { sig: 'app_stale_import_batches(integer,integer,integer)', owner: 'repairos_definer', secdef: true },
       { sig: 'app_stale_import_batches(timestamp without time zone,integer,integer,integer)', owner: 'repairos_definer', secdef: true },
     ]);
   });

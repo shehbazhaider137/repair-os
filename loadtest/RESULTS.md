@@ -174,6 +174,9 @@ BullMQ) still takes one batch per tick: worth the same change if production uses
 
 - **PERF-09 is still open:** `report-export-audit-failed` 11 times in the Public burst and 21 in the Spike (the CSV went
   out, the audit row didn't). This happens only under overload.
+  **Resolved (Sprint 9):** the "Total" row is now sent only after `report.exported` commits; if that write fails, the
+  file ends with the truncation marker (the web saves nothing) and the export is not counted, so a complete file
+  always has both audit rows (`apps/api/test/perf-run2-fixes.test.ts` "PERF-09").
 - The seed's TRUNCATE can deadlock with a worker that is already running. Start the worker after the seed (the Docker
   stack starts `lt-worker` with the APIs, so this can happen there too).
 
@@ -434,11 +437,18 @@ tickets (invoices must stay gapless).
 Prisma "Transaction already closed / expired" (P2028 other than "unable to start"). `api-error.filter.ts` keeps these
 500 on purpose. Under overload they are the same condition as the 503s. *Suggestion:* map P2028 "expired" to 503 when
 the transaction took longer than its timeout, or at least tag it `db-overloaded`.
+**Resolved (Sprint 8, confirmed in Sprint 9):** `api-error.filter.ts` maps every P2028 other than "unable to start"
+(and "Transaction already closed / expired / not found") to 503 SERVICE_UNAVAILABLE with Retry-After, logged as
+`ALERT db-overloaded kind=tx-expired`; unit cases in `apps/api/test/perf-run2-fixes.test.ts` "PERF-08".
 
 **PERF-09 (S2): export audit row lost under load.** `ReportsService.audit` writes `report.exported` in its own
 transaction after the CSV has streamed. At Peak, 1,624 of those writes failed ("Unable to start a transaction"), so
 the file went out without an audit row. *Suggestion:* write the audit row before streaming (with the row count updated
 after), or retry it outside the request.
+**Resolved (Sprint 9):** `report.export_started` is committed before any byte (Sprint 8; if it fails: 503, no file),
+and the "Total" row that completes the file is sent only after `report.exported` (row count; audit rows are
+append-only, so a second row) commits; otherwise the file ends with the truncation marker. Tests:
+`apps/api/test/perf-run2-fixes.test.ts` "PERF-09" (incl. the audit INSERT failing in the database: 503, no CSV).
 
 **PERF-10 (S3): imports share the API process and run 500-row chunks as one long transaction.** One chunk stayed open
 for 95 s under load. *Suggestion:* run the import consumer in the worker (or a separate process) with its own small
