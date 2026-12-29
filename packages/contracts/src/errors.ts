@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 
 /**
  * Every `ApiError.code` the API may return. Generic codes first, then Sprint 1 domain codes.
@@ -573,7 +573,7 @@ export const ApiError = z.object({
    * Sprint 7 review: `IMPORT_NOT_STUCK { batchId, stuckAfterMinutes }`, `PAID_BEFORE_NOT_ALLOWED { maxMinor }` (what is
    * still left of the tickets' imported deposits; 0 = none).
    */
-  details: z.record(z.unknown()).optional(),
+  details: z.record(z.string(), z.unknown()).optional(),
   /**
    * Sprint 6 (P3.2, G18): the request id, the same value as the `x-request-id` response header, so "Page could not
    * load" can show it for support even when the header is not readable.

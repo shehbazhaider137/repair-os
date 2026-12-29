@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 
 /**
  * Auth extras (D4). These routes are served by Better Auth under basePath /api/auth (the web app proxies them,

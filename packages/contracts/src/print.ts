@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IdParam, IsoDateTime, RecordVersion } from './common';
 import { SignedFileUrl } from './attachments';
 import { DeviceType, LockType } from './devices';
@@ -166,7 +166,7 @@ export type PrintSettings = z.infer<typeof PrintSettings>;
  * THERMAL_80, 57x32, NONE (B35), QR on.
  */
 export const UpdatePrintSettingsInput = z
-  .object({
+  .strictObject({
     version: RecordVersion,
     receiptFooter: optionalText(300).optional(),
     paperSize: PaperSize.optional(),
@@ -178,7 +178,6 @@ export const UpdatePrintSettingsInput = z
     ntn: optionalText(20).optional(),
     strn: optionalText(20).optional(),
   })
-  .strict()
   .refine((v) => Object.keys(v).some((k) => k !== 'version'), 'Change at least one setting');
 export type UpdatePrintSettingsInput = z.input<typeof UpdatePrintSettingsInput>;
 
@@ -190,11 +189,11 @@ export function printSettingsSchema(country: CountryCode) {
       const raw = v[field];
       if (raw === undefined || raw === null) return;
       if (!allowed) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: 'Not used in your country' });
+        ctx.addIssue({ code: 'custom', path: [field], message: 'Not used in your country', continue: true });
         return;
       }
       const n = norm(raw);
-      if (n === null) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message });
+      if (n === null) ctx.addIssue({ code: 'custom', path: [field], message, continue: true });
       else out[field] = n;
     };
     check('vatNumber', country === 'GB', normalizeGbVatNumber, 'Enter a VAT number like GB123456789');
@@ -238,8 +237,7 @@ export type TermsVersion = z.infer<typeof TermsVersion>;
  * Errors: 400 VALIDATION_FAILED.
  */
 export const PublishTermsInput = z
-  .object({ body: z.string().trim().min(1, 'Enter your terms').max(MAX_TERMS_LENGTH, `Use ${MAX_TERMS_LENGTH} characters or fewer`) })
-  .strict();
+  .strictObject({ body: z.string().trim().min(1, 'Enter your terms').max(MAX_TERMS_LENGTH, `Use ${MAX_TERMS_LENGTH} characters or fewer`) });
 export type PublishTermsInput = z.infer<typeof PublishTermsInput>;
 
 export const TermsVersionListResponse = z.object({ items: z.array(TermsVersion) });
@@ -348,7 +346,7 @@ export const IntakeReceiptData = z.object({
     .object({ image: SignedFileUrl, signerName: z.string().nullable(), signedAt: IsoDateTime, termsVersionNumber: z.number().int().nullable() })
     .nullable(),
   /** Public status link for the QR ("Track your repair"); null when `showQrCode` is off or the customer is erased. */
-  statusUrl: z.string().url().nullable(),
+  statusUrl: z.url().nullable(),
 });
 export type IntakeReceiptData = z.infer<typeof IntakeReceiptData>;
 
@@ -385,9 +383,8 @@ export type PrintData = z.infer<typeof PrintData>;
  * Errors: 400 (format not valid for the document, copies 1–5), 404.
  */
 export const PrintLogInput = z
-  .object({ document: TicketPrintDocument, format: PrintFormat, copies: z.number().int().min(1).max(MAX_PRINT_COPIES).default(1) })
-  .strict()
-  .refine((v) => PRINT_FORMATS_BY_DOCUMENT[v.document].includes(v.format), { path: ['format'], message: 'This format is not available for this document' });
+  .strictObject({ document: TicketPrintDocument, format: PrintFormat, copies: z.number().int().min(1).max(MAX_PRINT_COPIES).default(1) })
+  .refine((v) => PRINT_FORMATS_BY_DOCUMENT[v.document].includes(v.format), { path: ['format'], error: 'This format is not available for this document' });
 export type PrintLogInput = z.input<typeof PrintLogInput>;
 
 export const PrintLogResponse = z.object({ copy: z.number().int().min(1), eventId: z.string() });

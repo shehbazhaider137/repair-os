@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IdParam, IsoDateTime } from './common';
 import { MAX_LABEL_COPIES, MAX_LABELS_PER_JOB } from './inventory';
 import { CountryCode, CurrencyCode } from './markets';
@@ -15,13 +15,12 @@ import { LabelSize } from './print';
  * off for parts. `labelSize` omitted → Settings → Receipts & printing. Archived products print. 404 for unknown ids.
  */
 export const ProductLabelsInput = z
-  .object({
-    items: z.array(z.object({ productId: IdParam, quantity: z.number().int().min(1).max(MAX_LABEL_COPIES) }).strict()).min(1).max(MAX_LABELS_PER_JOB),
+  .strictObject({
+    items: z.array(z.strictObject({ productId: IdParam, quantity: z.number().int().min(1).max(MAX_LABEL_COPIES) })).min(1).max(MAX_LABELS_PER_JOB),
     labelSize: LabelSize.optional(),
     showPrice: z.boolean().optional(),
   })
-  .strict()
-  .refine((v) => v.items.reduce((n, i) => n + i.quantity, 0) <= MAX_LABELS_PER_JOB, { message: `Print up to ${MAX_LABELS_PER_JOB} labels at a time`, path: ['items'] });
+  .refine((v) => v.items.reduce((n, i) => n + i.quantity, 0) <= MAX_LABELS_PER_JOB, { error: `Print up to ${MAX_LABELS_PER_JOB} labels at a time`, path: ['items'] });
 export type ProductLabelsInput = z.input<typeof ProductLabelsInput>;
 
 export const ProductLabel = z.object({

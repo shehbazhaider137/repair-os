@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IdParam, IsoDateTime, UserRef } from './common';
 
 /**
@@ -136,12 +136,11 @@ export const UPLOAD_FILE_FIELD = 'file';
 
 /** Photo metadata sent as multipart text fields next to `file`. */
 export const PhotoUploadFields = z
-  .object({
+  .strictObject({
     visibility: AttachmentVisibility.default('INTERNAL'),
     caption: Caption.nullish().transform((v) => v || null),
     containsPersonalData: FormBoolean.default(false),
-  })
-  .strict();
+  });
 export type PhotoUploadFields = z.input<typeof PhotoUploadFields>;
 
 // ---------- Staged uploads (check-in, signatures inside other actions) ----------
@@ -166,7 +165,7 @@ export const StagedUpload = z.object({
   height: z.number().int(),
   byteSize: z.number().int(),
   /** Processed thumbnail for the strip (5-minute signed URL). */
-  thumb: z.object({ url: z.string().url(), expiresAt: IsoDateTime }),
+  thumb: z.object({ url: z.url(), expiresAt: IsoDateTime }),
   expiresAt: IsoDateTime,
 });
 export type StagedUpload = z.infer<typeof StagedUpload>;
@@ -185,7 +184,7 @@ export const STORAGE_PATHS = {
 // ---------- Ticket photos: upload, list, edit, delete ----------
 
 /** A 5-minute signed URL. Re-fetch the list to get fresh URLs. */
-export const SignedFileUrl = z.object({ url: z.string().url(), expiresAt: IsoDateTime });
+export const SignedFileUrl = z.object({ url: z.url(), expiresAt: IsoDateTime });
 export type SignedFileUrl = z.infer<typeof SignedFileUrl>;
 
 export const Attachment = z.object({
@@ -248,12 +247,11 @@ export type AttachmentListResponse = z.infer<typeof AttachmentListResponse>;
  * `attachment_visibility_changed`; caption/flag edits are not on the timeline. Errors: 400, 403, 404.
  */
 export const UpdateAttachmentInput = z
-  .object({
+  .strictObject({
     visibility: AttachmentVisibility.optional(),
     caption: Caption.nullable().optional(),
     containsPersonalData: z.boolean().optional(),
   })
-  .strict()
   .refine((v) => Object.keys(v).length > 0, 'Change at least one field');
 export type UpdateAttachmentInput = z.infer<typeof UpdateAttachmentInput>;
 
@@ -276,13 +274,12 @@ export const ATTACHMENT_DELETE_REASON_LABELS: Record<AttachmentDeleteReason, str
  * O/M rights after 10 min), 409 ATTACHMENT_NOT_DELETABLE (signatures).
  */
 export const DeleteAttachmentInput = z
-  .object({
+  .strictObject({
     reason: AttachmentDeleteReason.optional(),
     note: z.string().trim().max(100).nullish().transform((v) => v || null),
   })
-  .strict()
   .superRefine((v, ctx) => {
-    if (v.reason === 'OTHER' && !v.note) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['note'], message: 'Say why' });
+    if (v.reason === 'OTHER' && !v.note) ctx.addIssue({ code: 'custom', path: ['note'], message: 'Say why' });
   });
 export type DeleteAttachmentInput = z.input<typeof DeleteAttachmentInput>;
 
@@ -314,8 +311,7 @@ export function canDeleteAttachment(
  * Claim errors: 404 (staged id of another user/shop, terms version), 410 UPLOAD_EXPIRED.
  */
 export const SignatureCaptureInput = z
-  .object({ stagedId: IdParam, termsVersionId: IdParam, signerName: z.string().trim().min(1, 'Enter the name').max(80) })
-  .strict();
+  .strictObject({ stagedId: IdParam, termsVersionId: IdParam, signerName: z.string().trim().min(1, 'Enter the name').max(80) });
 export type SignatureCaptureInput = z.infer<typeof SignatureCaptureInput>;
 
 /**
@@ -329,8 +325,7 @@ export type SignatureCaptureInput = z.infer<typeof SignatureCaptureInput>;
  * 409 SIGNATURE_EXISTS, 413, 415 UNSUPPORTED_FILE_TYPE.
  */
 export const CaptureSignatureFields = z
-  .object({ context: z.literal('INTAKE'), termsVersionId: IdParam, signerName: z.string().trim().min(1, 'Enter the name').max(80) })
-  .strict();
+  .strictObject({ context: z.literal('INTAKE'), termsVersionId: IdParam, signerName: z.string().trim().min(1, 'Enter the name').max(80) });
 export type CaptureSignatureFields = z.infer<typeof CaptureSignatureFields>;
 
 /** True when Collect/check-in must be blocked for want of a signature (400 SIGNATURE_REQUIRED). */

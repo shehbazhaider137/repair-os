@@ -13,6 +13,7 @@ import {
   SkuSuggestionQuery,
   type SkuSuggestionResponse,
   UpdateInventoryProductInput,
+  validationIssues,
 } from '@repairos/contracts';
 import { type Actor, CurrentActor, RequirePermission } from '../auth/auth-context';
 import { validationFailed } from '../common/errors';
@@ -54,12 +55,12 @@ function splitLegacy(body: unknown, allowCost: boolean): { rest: Record<string, 
     // Review S4-9: a cost change is a hand correction of the average cost (POST /:id/cost rules): note required.
     const note = SetAverageCostInput.shape.note.safeParse(rest.costNote);
     delete rest.costNote;
-    if (!note.success) throw validationFailed(note.error.issues.map((i) => ({ path: ['costNote'], message: rest.costNote === undefined ? 'Add a note for the cost change' : i.message })));
+    if (!note.success) throw validationFailed(validationIssues(note.error).map((i) => ({ path: ['costNote'], message: rest.costNote === undefined ? 'Add a note for the cost change' : i.message })));
     legacy.costNote = note.data;
     if (c === null) legacy.cost = null;
     else {
       const parsed = PriceInput.safeParse(c);
-      if (!parsed.success) throw validationFailed(parsed.error.issues.map((i) => ({ path: ['cost', ...i.path], message: i.message })));
+      if (!parsed.success) throw validationFailed(validationIssues(parsed.error).map((i) => ({ path: ['cost', ...i.path], message: i.message })));
       legacy.cost = parsed.data;
     }
   }

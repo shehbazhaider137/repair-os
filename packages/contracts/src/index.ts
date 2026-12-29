@@ -1,3 +1,6 @@
+// Installs the Zod 3 compatible default messages (see ./zod.ts) before any schema is used.
+import './zod';
+export * from './zod-issues';
 export * from './common';
 export * from './roles';
 export * from './markets';

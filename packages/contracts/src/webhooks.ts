@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 
 /**
  * Provider webhook routes (Sprint 3 story §6.6, §6.7, §7 SEC3). Paths and documented headers only: request bodies

@@ -46,6 +46,7 @@ import {
   isPasscodeHeader,
   TICKET_IMPORT_COLUMNS,
   TICKET_IMPORT_TEMPLATE_ROWS,
+  validationIssues,
 } from '@repairos/contracts';
 import { completedStatusOf, Prisma, type ScopedTx } from '@repairos/db';
 import type { Actor } from '../auth/auth-context';
@@ -195,7 +196,7 @@ export class ImportsService {
   async preview(actor: Actor, kindRaw: string, file: UploadedFileBuffer, body: Record<string, unknown>, now = new Date()): Promise<DataImportPreviewResponse> {
     const kind = await this.assertKind(actor, kindRaw);
     const fields = ImportPreviewFields.safeParse(body ?? {});
-    if (!fields.success) throw validationFailed(fields.error.issues.map((i) => ({ path: i.path, message: i.message })));
+    if (!fields.success) throw validationFailed(validationIssues(fields.error));
     const parsed = readImportFile(kind, file.buffer);
     const mapping = this.parseMapping(kind, parsed.header, fields.data.mapping);
     const statusMapping = kind === 'tickets' ? this.parseStatusMapping(fields.data.statusMapping) : undefined;
@@ -215,7 +216,7 @@ export class ImportsService {
   /** POST /api/imports/previews/:previewId/check: the same file (kept with the preview) with a new mapping. */
   async recheck(actor: Actor, previewId: string, body: unknown, now = new Date()): Promise<DataImportPreviewResponse> {
     const input = ImportRecheckInput.safeParse(body ?? {});
-    if (!input.success) throw validationFailed(input.error.issues.map((i) => ({ path: i.path, message: i.message })));
+    if (!input.success) throw validationFailed(validationIssues(input.error));
     const meta = await this.meta(actor, previewId);
     const kind = meta.kind;
     const rows: { rowNumber: number; cells: string[] }[] = [];
@@ -347,7 +348,7 @@ export class ImportsService {
   /** GET /api/imports/previews/:previewId/rows: one page (≤ 100) of the dry-run rows, Problems by default. */
   async previewRows(actor: Actor, previewId: string, query: unknown): Promise<DataImportPreviewRowsResponse> {
     const q = DataImportPreviewRowsQuery.safeParse(query ?? {});
-    if (!q.success) throw validationFailed(q.error.issues.map((i) => ({ path: i.path, message: i.message })));
+    if (!q.success) throw validationFailed(validationIssues(q.error));
     const meta = await this.meta(actor, previewId);
     const { show, q: search, cursor, limit } = q.data;
     const needle = search?.toLowerCase().replace(/[\s()-]/g, '') ?? '';
@@ -565,7 +566,7 @@ export class ImportsService {
   /** GET /api/imports: newest first, last 12 months. */
   async list(actor: Actor, query: unknown, now = new Date()): Promise<ImportBatchListResponse> {
     const q = ImportBatchListQuery.safeParse(query ?? {});
-    if (!q.success) throw validationFailed(q.error.issues.map((i) => ({ path: i.path, message: i.message })));
+    if (!q.success) throw validationFailed(validationIssues(q.error));
     const { kind, cursor, limit } = q.data;
     const after = decodeKeyset(cursor, ['date', 'string']) as [Date, string] | null;
     const since = new Date(now.getTime() - 366 * 86_400_000);

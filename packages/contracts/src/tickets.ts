@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { enumRecord, z } from './zod';
 import { CancelDepositRefundInput, CollectUnpaidInput, InvoiceEmailedData, PaymentRecordedData, TicketPaymentFilter, TicketPaymentSummary, WarrantyLine } from './sales';
 import { TicketPaymentState } from './sales-helpers';
 import {
@@ -81,8 +81,7 @@ const NoteBody = z.string().trim().min(1, 'Write a note').max(2000, 'Use 2000 ch
 
 /** A note to add along with an action (status change requiring a note). */
 export const InlineNoteInput = z
-  .object({ body: NoteBody, visibility: NoteVisibility })
-  .strict();
+  .strictObject({ body: NoteBody, visibility: NoteVisibility });
 export type InlineNoteInput = z.infer<typeof InlineNoteInput>;
 
 const AccessoriesInput = z
@@ -92,7 +91,7 @@ const AccessoriesInput = z
 
 const accessoriesRule = (v: { accessories?: string[]; accessoriesOther?: string | null }, ctx: z.RefinementCtx) => {
   if (v.accessories?.includes('OTHER') && !v.accessoriesOther) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['accessoriesOther'], message: 'Say what else was left' });
+    ctx.addIssue({ code: 'custom', path: ['accessoriesOther'], message: 'Say what else was left' });
   }
 };
 
@@ -121,7 +120,7 @@ const accessoriesRule = (v: { accessories?: string[]; accessoriesOther?: string 
  * 409 WARRANTY_NOT_ALLOWED, 409 ACTIVE_SHOP_CHANGED.
  */
 export const CreateTicketInput = z
-  .object({
+  .strictObject({
     customerId: IdParam.optional(),
     newCustomer: CreateCustomerInput.optional(),
     deviceId: IdParam.optional(),
@@ -166,9 +165,8 @@ export const CreateTicketInput = z
     /** Sprint 3 (NT3): "Don't send updates" in check-in mutes the new ticket. */
     notificationsMuted: z.boolean().optional(),
   })
-  .strict()
   .superRefine((v, ctx) => {
-    const issue = (path: (string | number)[], message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, path, message });
+    const issue = (path: (string | number)[], message: string) => ctx.addIssue({ code: 'custom', path, message });
     if (!!v.customerId === !!v.newCustomer) issue(['customerId'], 'Choose a customer or add a new one');
     if (!!v.deviceId === !!v.newDevice) issue(['deviceId'], 'Choose a device or add a new one');
     if (v.newCustomer && v.deviceId) issue(['deviceId'], 'Add a device for the new customer');
@@ -188,7 +186,7 @@ export function createTicketSchema(country: CountryCode) {
     if (!v.newCustomer) return { ...v, newCustomer: undefined };
     const parsed = customerSchema.safeParse(v.newCustomer);
     if (!parsed.success) {
-      for (const i of parsed.error.issues) ctx.addIssue({ ...i, path: ['newCustomer', ...i.path] });
+      for (const i of parsed.error.issues) ctx.addIssue({ ...i, path: ['newCustomer', ...i.path], continue: true });
       return z.NEVER;
     }
     return { ...v, newCustomer: parsed.data };
@@ -281,7 +279,7 @@ export const TicketDetail = z.object({
   issues: z.array(TicketIssue),
   description: z.string().nullable(),
   /** Every item of the device type's checklist (UNTESTED by default), in `CHECKLIST_ITEMS_BY_DEVICE_TYPE` order. */
-  checklist: z.record(ChecklistItemKey, ChecklistResult),
+  checklist: enumRecord(ChecklistItemKey, ChecklistResult),
   conditionNotes: z.string().nullable(),
   accessories: z.array(AccessoryCode),
   accessoriesOther: z.string().nullable(),
@@ -470,10 +468,10 @@ export const TicketListQuery = z
   })
   .superRefine((v, ctx) => {
     if (v.createdFrom && v.createdTo && v.createdTo < v.createdFrom) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['createdTo'], message: 'End date must be on or after start date' });
+      ctx.addIssue({ code: 'custom', path: ['createdTo'], message: 'End date must be on or after start date' });
     }
     if (v.dueFrom && v.dueTo && v.dueTo < v.dueFrom) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['dueTo'], message: 'End date must be on or after start date' });
+      ctx.addIssue({ code: 'custom', path: ['dueTo'], message: 'End date must be on or after start date' });
     }
   });
 export type TicketListQuery = z.infer<typeof TicketListQuery>;
@@ -536,7 +534,7 @@ export type AssigneesResponse = z.infer<typeof AssigneesResponse>;
  * 409 CUSTOMER_ARCHIVED, 409 CUSTOMER_ERASED.
  */
 export const UpdateTicketInput = z
-  .object({
+  .strictObject({
     version: RecordVersion,
     issues: z.array(TicketIssueInput).max(MAX_TICKET_ISSUES).optional(),
     description: optionalText(1000).optional(),
@@ -551,16 +549,15 @@ export const UpdateTicketInput = z
     customerId: IdParam.optional(),
     deviceId: IdParam.optional(),
   })
-  .strict()
   .superRefine((v, ctx) => {
     if (v.dueTime !== undefined && !v.dueDate) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['dueDate'], message: 'Choose a due date' });
+      ctx.addIssue({ code: 'custom', path: ['dueDate'], message: 'Choose a due date' });
     }
     if (v.customerId && !v.deviceId) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['deviceId'], message: 'Choose a device of the new customer' });
+      ctx.addIssue({ code: 'custom', path: ['deviceId'], message: 'Choose a device of the new customer' });
     }
     if (v.issues && v.issues.length === 0 && v.description === null) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['issues'], message: 'Choose an issue or describe the problem' });
+      ctx.addIssue({ code: 'custom', path: ['issues'], message: 'Choose an issue or describe the problem' });
     }
     accessoriesRule(v, ctx);
   });
@@ -577,7 +574,7 @@ export type UpdateTicketInput = z.input<typeof UpdateTicketInput>;
  * 409 STATUS_HIDDEN, 409 TRANSITION_NOT_ALLOWED, 409 TICKET_CLOSED.
  */
 export const ChangeTicketStatusInput = z
-  .object({
+  .strictObject({
     statusId: IdParam,
     note: InlineNoteInput.optional(),
     /**
@@ -590,8 +587,7 @@ export const ChangeTicketStatusInput = z
      * Idempotency-Key header required, scope `ticket.collect_unpaid`). Without it a balance → 409 BALANCE_DUE.
      */
     unpaid: CollectUnpaidInput.optional(),
-  })
-  .strict();
+  });
 export type ChangeTicketStatusInput = z.infer<typeof ChangeTicketStatusInput>;
 
 /**
@@ -599,7 +595,7 @@ export type ChangeTicketStatusInput = z.infer<typeof ChangeTicketStatusInput>;
  * own userId. Doesn't change status. Writes `assigned` (unchanged → 200, no event). Closed tickets → 409 TICKET_CLOSED.
  * Errors: 403 FORBIDDEN, 404 NOT_FOUND, 409 ASSIGNEE_NOT_ACTIVE, 409 TICKET_CLOSED.
  */
-export const AssignTicketInput = z.object({ userId: IdParam.nullable() }).strict();
+export const AssignTicketInput = z.strictObject({ userId: IdParam.nullable() });
 export type AssignTicketInput = z.infer<typeof AssignTicketInput>;
 
 /**
@@ -611,7 +607,7 @@ export type AssignTicketInput = z.infer<typeof AssignTicketInput>;
  * 409 TRANSITION_NOT_ALLOWED (target not a cancel-type closed status).
  */
 export const CancelTicketInput = z
-  .object({
+  .strictObject({
     statusId: IdParam.optional(),
     reason: CancelReason,
     note: z
@@ -633,13 +629,12 @@ export const CancelTicketInput = z
      */
     depositRefund: CancelDepositRefundInput.optional(),
   })
-  .strict()
   .superRefine((v, ctx) => {
     if (v.reason === 'OTHER' && (!v.note || v.note.length < 3)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['note'], message: 'Say why (at least 3 characters)' });
+      ctx.addIssue({ code: 'custom', path: ['note'], message: 'Say why (at least 3 characters)' });
     }
     if (CANCEL_REASONS_REQUIRING_RETURN.includes(v.reason) && !v.returnedConfirmed) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['returnedConfirmed'], message: 'Confirm the device and accessories were returned' });
+      ctx.addIssue({ code: 'custom', path: ['returnedConfirmed'], message: 'Confirm the device and accessories were returned' });
     }
   });
 export type CancelTicketInput = z.input<typeof CancelTicketInput>;
@@ -652,7 +647,7 @@ export type CancelTicketInput = z.input<typeof CancelTicketInput>;
  * Errors: 400 VALIDATION_FAILED, 403 FORBIDDEN, 404 NOT_FOUND, 409 REOPEN_WINDOW_PASSED, 409 STATUS_HIDDEN,
  * 409 TRANSITION_NOT_ALLOWED (ticket not closed, or target closed).
  */
-export const ReopenTicketInput = z.object({ statusId: IdParam.optional(), reason: Reason }).strict();
+export const ReopenTicketInput = z.strictObject({ statusId: IdParam.optional(), reason: Reason });
 export type ReopenTicketInput = z.infer<typeof ReopenTicketInput>;
 
 export const TICKET_PATHS = {
@@ -705,7 +700,7 @@ export type TicketNote = z.infer<typeof TicketNote>;
  * POST /api/tickets/:id/notes · permission `tickets.edit` → 201 `TicketNote`. Allowed on closed tickets too (TE1.3).
  * Writes `note_added`. Errors: 400 VALIDATION_FAILED, 403 FORBIDDEN, 404 NOT_FOUND.
  */
-export const CreateTicketNoteInput = z.object({ body: NoteBody, visibility: NoteVisibility.default('INTERNAL') }).strict();
+export const CreateTicketNoteInput = z.strictObject({ body: NoteBody, visibility: NoteVisibility.default('INTERNAL') });
 export type CreateTicketNoteInput = z.input<typeof CreateTicketNoteInput>;
 
 /**
@@ -713,7 +708,7 @@ export type CreateTicketNoteInput = z.input<typeof CreateTicketNoteInput>;
  * (`canEditNote`); body only. Sets editedAt; writes `note_edited`.
  * Errors: 400 VALIDATION_FAILED, 403 FORBIDDEN (not the author), 404 NOT_FOUND, 409 NOTE_EDIT_WINDOW_PASSED.
  */
-export const UpdateTicketNoteInput = z.object({ body: NoteBody }).strict();
+export const UpdateTicketNoteInput = z.strictObject({ body: NoteBody });
 export type UpdateTicketNoteInput = z.infer<typeof UpdateTicketNoteInput>;
 
 // ---------- Timeline ----------

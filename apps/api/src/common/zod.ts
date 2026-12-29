@@ -1,4 +1,5 @@
 import { Body, type PipeTransform, Query } from '@nestjs/common';
+import { type IssueLike, validationIssues } from '@repairos/contracts';
 import { validationFailed } from './errors';
 
 /**
@@ -10,7 +11,7 @@ export interface ParseSchema<T> {
     value: unknown,
   ):
     | { success: true; data: T }
-    | { success: false; error: { issues: { path: (string | number)[]; message: string }[] } };
+    | { success: false; error: { issues: readonly IssueLike[] } };
 }
 
 export class ZodValidationPipe<T> implements PipeTransform<unknown, T> {
@@ -19,7 +20,8 @@ export class ZodValidationPipe<T> implements PipeTransform<unknown, T> {
   transform(value: unknown): T {
     const result = this.schema.safeParse(value);
     if (result.success) return result.data;
-    throw validationFailed(result.error.issues.map((i) => ({ path: i.path, message: i.message })));
+    // Sprint 8: Zod 4 issues reduced to Zod 3's list (contracts `validationIssues`), so the 400 body is unchanged.
+    throw validationFailed(validationIssues(result.error));
   }
 }
 

@@ -43,7 +43,7 @@ export const HelpArticle = HelpIndexEntry.extend({
 });
 export type HelpArticle = z.infer<typeof HelpArticle>;
 
-async function getJson<T>(path: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>): Promise<T> {
+async function getJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
   const res = await fetch(path, { headers: { Accept: 'application/json' } });
   if (!res.ok) throw new Error(`Couldn't load ${path} (${res.status})`);
   return schema.parse(await res.json());

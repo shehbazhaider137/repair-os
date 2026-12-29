@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IsoDateTime, LocalDate, daysInRange } from './common';
 
 /**
@@ -524,9 +524,9 @@ export const AuditEventListQuery = z
   })
   .superRefine((v, ctx) => {
     if (v.to < v.from) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['to'], message: 'End date must be on or after start date' });
+      ctx.addIssue({ code: 'custom', path: ['to'], message: 'End date must be on or after start date' });
     } else if (daysInRange(v.from, v.to) > MAX_AUDIT_RANGE_DAYS) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['to'], message: 'Choose a range of one year or less' });
+      ctx.addIssue({ code: 'custom', path: ['to'], message: 'Choose a range of one year or less' });
     }
   });
 export type AuditEventListQuery = z.infer<typeof AuditEventListQuery>;
@@ -568,7 +568,7 @@ export type AuditEventListResponse = z.infer<typeof AuditEventListResponse>;
  * (instants as ISO UTC, rates as rateMilliPct, roles as enum); the web formats them.
  */
 export const AuditEventDetail = AuditEventSummary.extend({
-  before: z.record(z.unknown()).nullable(),
-  after: z.record(z.unknown()).nullable(),
+  before: z.record(z.string(), z.unknown()).nullable(),
+  after: z.record(z.string(), z.unknown()).nullable(),
 });
 export type AuditEventDetail = z.infer<typeof AuditEventDetail>;

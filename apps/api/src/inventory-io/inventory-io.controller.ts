@@ -7,6 +7,7 @@ import {
   type ProductLabelsData,
   ProductLabelsInput,
   ReceiptLabelsInput,
+  validationIssues,
 } from '@repairos/contracts';
 import type { Response } from 'express';
 import { type Actor, CurrentActor, RequirePermission, ShopScoped } from '../auth/auth-context';
@@ -65,7 +66,7 @@ export class ProductIoController {
   preview(@CurrentActor() actor: Actor, @Req() req: UploadRequest): Promise<ProductImportPreviewResponse> {
     const file = requireFile(req);
     const fields = ProductImportPreviewFields.safeParse(req.body ?? {});
-    if (!fields.success) throw validationFailed(fields.error.issues.map((i) => ({ path: i.path, message: i.message })));
+    if (!fields.success) throw validationFailed(validationIssues(fields.error));
     return this.csv.preview(actor, file.buffer, fields.data);
   }
 

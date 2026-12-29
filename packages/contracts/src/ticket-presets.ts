@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { enumRecord, z } from './zod';
 import type { DeviceTypeValue } from './device-catalogue';
 
 /**
@@ -93,8 +93,8 @@ export const MAX_TICKET_ISSUES = 10;
  * (1–80 chars). Stored as `{ code?: IssueCode, label: string }`.
  */
 export const TicketIssueInput = z.union([
-  z.object({ code: IssueCode }).strict(),
-  z.object({ label: z.string().trim().min(1).max(80) }).strict(),
+  z.strictObject({ code: IssueCode }),
+  z.strictObject({ label: z.string().trim().min(1).max(80) }),
 ]);
 export type TicketIssueInput = z.infer<typeof TicketIssueInput>;
 
@@ -221,7 +221,7 @@ export const CHECKLIST_ITEMS_BY_DEVICE_TYPE: Record<DeviceTypeValue, readonly Ch
  * Checklist on input: `{ [itemKey]: result }`, partial (missing = UNTESTED). The API rejects keys not in the
  * device type's list (400 VALIDATION_FAILED at `["checklist", key]`); use `checklistKeyProblems`.
  */
-export const ChecklistInput = z.record(ChecklistItemKey, ChecklistResult);
+export const ChecklistInput = enumRecord(ChecklistItemKey, ChecklistResult);
 export type ChecklistInput = z.infer<typeof ChecklistInput>;
 
 /** Keys of `checklist` that are not items of `type`. */

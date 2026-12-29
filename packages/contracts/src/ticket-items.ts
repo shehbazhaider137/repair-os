@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IdParam, IsoDateTime, RecordVersion, UserRef } from './common';
 import { CurrencyCode } from './markets';
 import { Money } from './money';
@@ -49,10 +49,9 @@ export const PRICE_CHANGE_REASON_LABELS: Record<PriceChangeReason, string> = {
 
 /** A reason code + optional text (required for OTHER, ≤ 100). */
 export const PriceChangeReasonInput = z
-  .object({ code: PriceChangeReason, note: z.string().trim().max(100, 'Use 100 characters or fewer').nullish().transform((v) => v || null) })
-  .strict()
+  .strictObject({ code: PriceChangeReason, note: z.string().trim().max(100, 'Use 100 characters or fewer').nullish().transform((v) => v || null) })
   .superRefine((v, ctx) => {
-    if (v.code === 'OTHER' && !v.note) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['note'], message: 'Say why' });
+    if (v.code === 'OTHER' && !v.note) ctx.addIssue({ code: 'custom', path: ['note'], message: 'Say why' });
   });
 export type PriceChangeReasonInput = z.input<typeof PriceChangeReasonInput>;
 
@@ -62,17 +61,16 @@ export type PriceChangeReasonInput = z.input<typeof PriceChangeReasonInput>;
  * Can't exceed the line's gross (400 VALIDATION_FAILED "Discount can't be more than the line amount").
  */
 export const DiscountInput = z
-  .object({
+  .strictObject({
     amountMinor: z.number().int().min(1).optional(),
     percentBp: z.number().int().min(1, 'Use 0.01% or more').max(MAX_DISCOUNT_PERCENT_BP, 'Use 100% or less').optional(),
     reason: PriceChangeReasonInput,
   })
-  .strict()
   .refine((v) => (v.amountMinor === undefined) !== (v.percentBp === undefined), 'Give an amount or a percentage');
 export type DiscountInput = z.input<typeof DiscountInput>;
 
 /** Unit price override (≥ 0) with a reason (`pos.discount`). */
-export const PriceOverrideInput = z.object({ unitPriceMinor: z.number().int().min(0), reason: PriceChangeReasonInput }).strict();
+export const PriceOverrideInput = z.strictObject({ unitPriceMinor: z.number().int().min(0), reason: PriceChangeReasonInput });
 export type PriceOverrideInput = z.input<typeof PriceOverrideInput>;
 
 const Description = z.string().trim().min(1, 'Enter a description').max(120, 'Use 120 characters or fewer');
@@ -192,23 +190,22 @@ export const CustomWarrantyDays = z.number().int().min(0, 'Use 0 or more').max(7
 
 /** What a line is made from (service, part or custom), shared by the Quote panel and check-in. */
 export const TicketItemSource = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('SERVICE'), serviceId: IdParam }).strict(),
-  z.object({ kind: z.literal('PART'), productId: IdParam }).strict(),
+  z.strictObject({ kind: z.literal('SERVICE'), serviceId: IdParam }),
+  z.strictObject({ kind: z.literal('PART'), productId: IdParam }),
   z
-    .object({
+    .strictObject({
       kind: z.literal('CUSTOM'),
       description: Description,
       unitPrice: PriceInput,
       taxClass: TaxClass.default('SERVICES'),
       /** Sprint 5 WA1.2 / E35: custom lines default to no warranty; the line editor has an optional field (0–730). */
       warrantyDays: CustomWarrantyDays.nullish(),
-    })
-    .strict(),
+    }),
 ]);
 export type TicketItemSource = z.input<typeof TicketItemSource>;
 
 /** A line added during check-in (`CreateTicketInput.items`): list price only, no override/discount. */
-export const CheckInItemInput = z.object({ item: TicketItemSource, quantity: Quantity.default(1) }).strict();
+export const CheckInItemInput = z.strictObject({ item: TicketItemSource, quantity: Quantity.default(1) });
 export type CheckInItemInput = z.input<typeof CheckInItemInput>;
 
 /**
@@ -225,7 +222,7 @@ export type CheckInItemInput = z.input<typeof CheckInItemInput>;
  * 409 SERVICE_ARCHIVED, 409 PRODUCT_ARCHIVED, 409 TAX_RATE_MISSING, 409 ACTIVE_SHOP_CHANGED.
  */
 export const AddTicketItemInput = z
-  .object({
+  .strictObject({
     itemsVersion: RecordVersion,
     item: TicketItemSource,
     quantity: Quantity.default(1),
@@ -233,10 +230,9 @@ export const AddTicketItemInput = z
     priceOverride: PriceOverrideInput.optional(),
     discount: DiscountInput.optional(),
   })
-  .strict()
   .superRefine((v, ctx) => {
     if (v.item.kind === 'CUSTOM' && v.priceOverride) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['priceOverride'], message: 'Set the price of a custom line directly' });
+      ctx.addIssue({ code: 'custom', path: ['priceOverride'], message: 'Set the price of a custom line directly' });
     }
   });
 export type AddTicketItemInput = z.input<typeof AddTicketItemInput>;
@@ -251,7 +247,7 @@ export type AddTicketItemInput = z.input<typeof AddTicketItemInput>;
  * Errors: as add, plus 404 NOT_FOUND (item).
  */
 export const UpdateTicketItemInput = z
-  .object({
+  .strictObject({
     itemsVersion: RecordVersion,
     quantity: Quantity.optional(),
     description: Description.optional(),
@@ -266,7 +262,6 @@ export const UpdateTicketItemInput = z
      */
     returnToStock: z.boolean().default(true),
   })
-  .strict()
   .refine((v) => Object.keys(v).some((k) => k !== 'itemsVersion' && k !== 'returnToStock'), 'Nothing to update');
 export type UpdateTicketItemInput = z.input<typeof UpdateTicketItemInput>;
 
@@ -277,7 +272,7 @@ export type UpdateTicketItemInput = z.input<typeof UpdateTicketItemInput>;
  * Errors: 404 NOT_FOUND, 409 TICKET_CLOSED, 409 STALE_RECORD.
  */
 export const RemoveTicketItemInput = z
-  .object({
+  .strictObject({
     itemsVersion: RecordVersion,
     /** Sprint 4 TP2.2: return the consumed stock of the removed line(s) (default true). */
     returnToStock: z.boolean().default(true),
@@ -286,8 +281,7 @@ export const RemoveTicketItemInput = z
      * the removed line and its included parts) return their `stockedQuantity`; `returnToStock` is then ignored.
      */
     returnLineIds: z.array(IdParam).max(50).optional(),
-  })
-  .strict();
+  });
 export type RemoveTicketItemInput = z.input<typeof RemoveTicketItemInput>;
 export const RemoveTicketItemQuery = z.object({
   withIncluded: z
@@ -305,7 +299,7 @@ export type RemoveTicketItemQuery = z.infer<typeof RemoveTicketItemQuery>;
  * ESTIMATE_NOT_CONVERTIBLE. Errors: 409 ESTIMATE_NOT_CONVERTIBLE (no estimate, or lines already exist), 409 TICKET_CLOSED,
  * 409 STALE_RECORD, 409 TAX_RATE_MISSING.
  */
-export const FromEstimateInput = z.object({ itemsVersion: RecordVersion }).strict();
+export const FromEstimateInput = z.strictObject({ itemsVersion: RecordVersion });
 export type FromEstimateInput = z.infer<typeof FromEstimateInput>;
 export const ESTIMATE_LINE_DESCRIPTION = 'Repair estimate';
 
@@ -502,7 +496,7 @@ export type QuoteSendChannel = z.infer<typeof QuoteSendChannel>;
  * 409 SMS_QUOTA_EXCEEDED, 409 OUTSIDE_WHATSAPP_WINDOW (never for templates; listed for completeness).
  */
 export const SendQuoteInput = z
-  .object({
+  .strictObject({
     itemsVersion: RecordVersion,
     channel: QuoteSendChannel.optional(),
     /** "Copy link only": no message; `sentVia = COPIED`, the response carries the link. */
@@ -510,8 +504,7 @@ export const SendQuoteInput = z
     /** Manual send in quiet hours (§6.8.3): send now (`quietHoursOverride`) or at the end of quiet hours. */
     sendAt: z.enum(['now', 'quiet_end']).default('quiet_end'),
   })
-  .strict()
-  .refine((v) => !(v.copyOnly && v.channel), { path: ['channel'], message: 'Choose a channel or Copy link only' });
+  .refine((v) => !(v.copyOnly && v.channel), { path: ['channel'], error: 'Choose a channel or Copy link only' });
 export type SendQuoteInput = z.input<typeof SendQuoteInput>;
 
 export const SendQuoteResponse = z.object({
@@ -519,7 +512,7 @@ export const SendQuoteResponse = z.object({
   /** The planned message (messaging.ts `TicketMessage`), null for copy-only. Typed loosely to avoid a module cycle. */
   messageId: z.string().nullable(),
   /** `publicStatusUrl(app, token, { quote: true, revisionNumber })` → `/s/{token}?q={n}#quote` (R8), for Copy link. */
-  approvalUrl: z.string().url(),
+  approvalUrl: z.url(),
   /** Status the ticket moved to, null if unchanged. */
   movedToStatusId: z.string().nullable(),
   items: TicketItemsResponse,
@@ -536,21 +529,20 @@ export type SendQuoteResponse = z.infer<typeof SendQuoteResponse>;
  * 409 STALE_RECORD (`itemsVersion`, only when creating a revision), 410 UPLOAD_EXPIRED.
  */
 export const RecordQuoteDecisionInput = z
-  .object({
+  .strictObject({
     revisionId: IdParam.optional(),
     itemsVersion: RecordVersion.optional(),
     decision: QuoteDecisionValue,
     channel: z.enum(['PHONE', 'IN_PERSON']),
     note: z.string().trim().min(3, 'Use at least 3 characters').max(200, 'Use 200 characters or fewer'),
-    signature: z.object({ stagedId: IdParam, signerName: z.string().trim().min(1).max(80) }).strict().optional(),
+    signature: z.strictObject({ stagedId: IdParam, signerName: z.string().trim().min(1).max(80) }).optional(),
   })
-  .strict()
   .superRefine((v, ctx) => {
     if (!v.revisionId && v.itemsVersion === undefined) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['itemsVersion'], message: 'Send itemsVersion to record a decision on the current lines' });
+      ctx.addIssue({ code: 'custom', path: ['itemsVersion'], message: 'Send itemsVersion to record a decision on the current lines' });
     }
     if (v.signature && v.channel !== 'IN_PERSON') {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['signature'], message: 'A signature can be captured in person only' });
+      ctx.addIssue({ code: 'custom', path: ['signature'], message: 'A signature can be captured in person only' });
     }
   });
 export type RecordQuoteDecisionInput = z.input<typeof RecordQuoteDecisionInput>;
@@ -588,7 +580,7 @@ export type QuoteSettings = z.infer<typeof QuoteSettings>;
  * `shop.ticket_settings_updated` (changed fields before/after).
  */
 export const UpdateQuoteSettingsInput = z
-  .object({
+  .strictObject({
     quoteValidityDays: z.number().int().min(1, 'Use 1 day or more').max(90, 'Use 90 days or fewer').optional(),
     quoteSentStatusId: IdParam.nullable().optional(),
     quoteApprovedStatusId: IdParam.nullable().optional(),
@@ -596,7 +588,6 @@ export const UpdateQuoteSettingsInput = z
     intakeSignature: SignatureMode.optional(),
     pickupSignature: SignatureMode.optional(),
   })
-  .strict()
   .refine((v) => Object.keys(v).length > 0, 'Change at least one setting');
 export type UpdateQuoteSettingsInput = z.infer<typeof UpdateQuoteSettingsInput>;
 

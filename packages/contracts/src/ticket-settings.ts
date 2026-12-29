@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from './zod';
 import { IsoDateTime } from './common';
 import { CountryCode, CurrencyCode } from './markets';
 import { BusinessHoursWeek } from './shops';
@@ -67,13 +67,12 @@ export type TicketSettings = z.infer<typeof TicketSettings>;
  * Errors: 400 VALIDATION_FAILED, 409 TICKET_NUMBER_TOO_LOW.
  */
 export const UpdateTicketSettingsInput = z
-  .object({
+  .strictObject({
     defaultTurnaroundDays: z.number().int().min(0).max(MAX_TURNAROUND_DAYS).optional(),
     numberPrefix: TicketNumberPrefix.optional(),
     nextNumber: z.number().int().min(1).max(MAX_TICKET_NUMBER).optional(),
     deletePasscodeOnClose: z.boolean().optional(),
   })
-  .strict()
   .refine((v) => Object.keys(v).length > 0, 'Change at least one setting');
 export type UpdateTicketSettingsInput = z.input<typeof UpdateTicketSettingsInput>;
 

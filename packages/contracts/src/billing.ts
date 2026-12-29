@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { enumRecord, z } from './zod';
 import { IsoDateTime, LocalDate, RecordVersion } from './common';
 import { addCalendarDays, localDateInZone, zonedTimeToUtc } from './due-dates';
 import { CountryCode, CurrencyCode } from './markets';
@@ -795,7 +795,7 @@ export const BillingDetails = BillingStatusResponse.extend({
     buySmsBundle: z.boolean(),
   }),
   /** Fake provider only (contract ask 8): which test actions apply to the current state. null otherwise. */
-  test: z.lazy(() => z.record(FakeBillingAction, z.boolean())).nullable(),
+  test: z.lazy(() => enumRecord(FakeBillingAction, z.boolean())).nullable(),
 });
 export type BillingDetails = z.infer<typeof BillingDetails>;
 
@@ -822,7 +822,7 @@ export const BillingCheckoutInput = z.object({ interval: BillingInterval });
 export type BillingCheckoutInput = z.infer<typeof BillingCheckoutInput>;
 
 /** Every route that sends the browser to a hosted page (Checkout, Portal, the fake pages). */
-export const BillingRedirectResponse = z.object({ url: z.string().url() });
+export const BillingRedirectResponse = z.object({ url: z.url() });
 export type BillingRedirectResponse = z.infer<typeof BillingRedirectResponse>;
 
 /** POST /api/billing/sync · `billing.manage` → 200 `BillingStatusResponse` (B2.3). */

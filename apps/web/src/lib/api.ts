@@ -1,5 +1,5 @@
 import { API_ERROR_MESSAGES, ApiError, SHOP_ID_HEADER } from '@repairos/contracts';
-import type { ZodType, ZodTypeDef } from 'zod';
+import type { ZodType } from 'zod';
 
 /** Thrown for every non-2xx response; `body` always has the contract's ApiError shape. */
 export class ApiRequestError extends Error {
@@ -125,7 +125,7 @@ export interface ApiFetchOptions extends Omit<RequestInit, 'body'> {
  */
 export async function apiFetch<T>(
   path: string,
-  schema: ZodType<T, ZodTypeDef, unknown>,
+  schema: ZodType<T>,
   { json, headers, ...init }: ApiFetchOptions = {},
 ): Promise<T> {
   // Every shop-scoped request says which shop the page was rendered for; the API answers
