@@ -78,39 +78,59 @@ export class PublicService {
     return linkNotFound();
   }
 
-  /** Token → link row (any state) or a counted 404. */
-  private async resolve(res: Response, ip: string, token: string, purpose: 'STATUS' | 'EMAIL_OPT_OUT'): Promise<ResolvedLink> {
+  /** Token → `{ id, shopId }` from the SECURITY DEFINER lookup (no tenant context needed), or a counted 404. */
+  private async lookup(res: Response, ip: string, token: string): Promise<{ id: string; shopId: string }> {
     if (!PublicToken.safeParse(token).success) throw await this.invalid(res, ip);
     const found = await this.prisma.base.$queryRaw<{ id: string; shopId: string }[]>`SELECT * FROM app_public_link_by_token_hash(${hashToken(token)})`;
     const ref = found[0];
     if (!ref) throw await this.invalid(res, ip);
-    const link = await tenantDb(this.prisma.base, { shopId: ref.shopId }).client.publicTicketLink.findFirst({
-      where: { id: ref.id },
+    return ref;
+  }
+
+  /**
+   * The link row for `purpose` read in the caller's tenant transaction; null when it is missing, of another purpose,
+   * revoked or (STATUS) no longer valid for its ticket. The caller counts the 404 after its transaction (Redis is never
+   * called while a pool connection is held).
+   */
+  private async linkIn(tx: ScopedTx, id: string, purpose: 'STATUS' | 'EMAIL_OPT_OUT', now: Date): Promise<ResolvedLink | null> {
+    const link = await tx.publicTicketLink.findFirst({
+      where: { id },
       select: { id: true, shopId: true, purpose: true, ticketId: true, customerId: true, revokedAt: true },
     });
-    if (!link || link.purpose !== purpose) throw await this.invalid(res, ip);
-    if (purpose === 'EMAIL_OPT_OUT') {
-      if (link.revokedAt) throw await this.invalid(res, ip);
-      return link;
-    }
-    const ticket = link.ticketId
-      ? await tenantDb(this.prisma.base, { shopId: link.shopId }).client.ticket.findFirst({ where: { id: link.ticketId }, select: { closedAt: true } })
-      : null;
-    if (!ticket || publicLinkState({ revokedAt: link.revokedAt, purpose: 'STATUS' }, ticket, new Date()) !== 'VALID') throw await this.invalid(res, ip);
+    if (!link || link.purpose !== purpose) return null;
+    if (purpose === 'EMAIL_OPT_OUT') return link.revokedAt ? null : link;
+    const ticket = link.ticketId ? await tx.ticket.findFirst({ where: { id: link.ticketId }, select: { closedAt: true } }) : null;
+    if (!ticket || publicLinkState({ revokedAt: link.revokedAt, purpose: 'STATUS' }, ticket, now) !== 'VALID') return null;
+    return link;
+  }
+
+  /** Token → link row or a counted 404 (decision and unsubscribe): one tenant transaction for the link and ticket reads. */
+  private async resolve(res: Response, ip: string, token: string, purpose: 'STATUS' | 'EMAIL_OPT_OUT'): Promise<ResolvedLink> {
+    const ref = await this.lookup(res, ip, token);
+    const link = await tenantDb(this.prisma.base, { shopId: ref.shopId }).tx((tx) => this.linkIn(tx, ref.id, purpose, new Date()));
+    if (!link) throw await this.invalid(res, ip);
     return link;
   }
 
   // ---------- Page ----------
 
+  /**
+   * Sprint 8 load test (public burst): the link and ticket checks run inside the page's own transaction, so a page
+   * view takes one pool connection instead of three (they were two standalone scoped reads before it).
+   */
   async page(token: string, q: PublicStatusQuery, ip: string, res: Response, now = new Date()): Promise<PublicStatusPage> {
     await this.guardIp(res, ip);
     await this.limits.enforce(res, 'public-page-ip', ip, PUBLIC_RATE_LIMITS.pagePerIp.max, PUBLIC_RATE_LIMITS.pagePerIp.windowSeconds);
     await this.limits.enforce(res, 'public-page-token', hashToken(token), PUBLIC_RATE_LIMITS.pagePerToken.max, PUBLIC_RATE_LIMITS.pagePerToken.windowSeconds);
-    const link = await this.resolve(res, ip, token, 'STATUS');
-    return tenantDb(this.prisma.base, { shopId: link.shopId }).tx(async (tx) => {
+    const ref = await this.lookup(res, ip, token);
+    const page = await this.prisma.forShop({ shopId: ref.shopId }).tx(async (tx) => {
+      const link = await this.linkIn(tx, ref.id, 'STATUS', now);
+      if (!link) return null;
       await tx.publicTicketLink.update({ where: { id: link.id }, data: { viewCount: { increment: 1 }, lastViewedAt: now } });
       return this.buildPage(tx, link.ticketId as string, q, now);
     });
+    if (!page) throw await this.invalid(res, ip);
+    return page;
   }
 
   private async buildPage(tx: ScopedTx, ticketId: string, q: PublicStatusQuery, now: Date): Promise<PublicStatusPage> {
