@@ -2,20 +2,22 @@
 
 Known follow-ups that are deliberately not in the current sprint. Each item says where it came from.
 
-## Security / platform
+## Done in Sprint 9 (kept for context)
 
-### Shared store for rate limits
-*Source: Sprint 0 API.*
-Auth rate limits use express-rate-limit's in-memory store, so each API instance counts separately
-and counts reset on restart. Move to a Redis store (`rate-limit-redis`) when the API runs more than
-one instance (before the beta).
-
-### Drop the 3-argument `app_stale_import_batches` wrapper (Sprint 9)
-*Source: Sprint 8 review (nit 5).*
-Migration `20270108090000_stale_import_batches_compat` keeps `app_stale_import_batches(integer, integer, integer)`
-(calls the 4-argument version with `p_now` NULL) so a Sprint 7 API / worker still running during the Sprint 8 deploy
-does not fail its import sweeper. Once Sprint 8 is deployed everywhere, drop it in a Sprint 9 migration
-(`DROP FUNCTION app_stale_import_batches(integer, integer, integer)`) and its line in `apps/api/test/schema.test.ts`.
+- **Drop the 3-argument `app_stale_import_batches` wrapper** (Sprint 8 review, nit 5): dropped by migration
+  `20270112090000_drop_stale_import_batches_wrapper` (as `repairos_definer` through `SET ROLE`, so it also applies on
+  Neon, where the migrating login is a member WITH INHERIT FALSE; checked by applying every migration as a
+  non-superuser login with that membership). Tests: `apps/api/test/schema.test.ts` (only the 4-argument function is
+  left), `apps/api/test/sprint7-review-imports.test.ts` (the 3-argument call fails).
+- **Shared store for rate limits** (Sprint 0 API): already done before Sprint 9 (B32, commit 9c79063). The auth
+  limiters in `apps/api/src/auth/auth-front.ts` take `storeFor(name) = limits.expressStore(name)`, an
+  express-rate-limit store in the shared Redis (`apps/api/src/common/rate-limit-store.ts`, keys
+  `{RATE_LIMIT_PREFIX}:express:{name}:…`), so every API instance counts together and counts survive a restart. Test:
+  `apps/api/test/api.test.ts` "auth rate limits are shared across API instances (backlog B32)".
+- **Customer CSV import (Sprint 7)** (Sprint 4 ruling R3): built in Sprint 7 (commit 9d96319) on the import wizard:
+  kind `customers` in `apps/api/src/imports` (customers with devices; dry run, commit, background run, undo), web
+  page `apps/web/src/app/(main)/(app)/customers/import`. Tests: `apps/api/test/imports.test.ts` "customer + device
+  import (IM3)".
 
 ## Done in Sprint 6 (kept for context)
 
@@ -108,9 +110,6 @@ precision; nothing else has it. One two-clock mismatch (import sweep) is fixed.
 *Source: Sprint 3 web fixes.* The price-list "prices were entered in the other tax mode" banner is remembered per browser. Store a `taxModeChangedAt` on the shop so the banner is reliable for every user. **API done (Sprint 4):** set/cleared by
 `PATCH /api/shop/tax-settings`; `GET /api/shop/tax-mode-notice`, `POST /api/shop/tax-mode-notice/dismiss` (audited). **Web done:**
 `components/TaxModeNoticeBanner.tsx` on the price list and product list.
-
-### Customer CSV import (Sprint 7)
-*Source: Sprint 4 ruling R3.* PRODUCT.md lists customer import for onboarding; none exists yet. Build it on the import wizard generalised in Sprint 4 (§10).
 
 ### Hourly scheduler for the low-stock digest (before production)
 *Source: Sprint 4 ruling R2.* Vercel Hobby allows only a daily cron, so staging sends the digest from the 03:17 UTC catch-up. Before production (Vercel Pro) add an hourly cron so the digest arrives at 08:00 shop time.

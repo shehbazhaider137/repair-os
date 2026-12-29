@@ -5,14 +5,15 @@
  *  - PERF-08: a transaction that expires mid-flight (P2028) or hits a statement / lock timeout answers 503
  *    SERVICE_UNAVAILABLE with Retry-After, like pool exhaustion; a money write's Idempotency-Key claim rolls back with
  *    it, so a retry with the same key applies the write once.
- *  - PERF-09: a CSV export always leaves an audit row: `report.export_started` is committed before anything streams.
+ *  - PERF-09: a CSV export always leaves an audit row: `report.export_started` is committed before anything streams;
+ *    Sprint 9: the "Total" row (what makes a file complete) is sent only after `report.exported` has committed.
  *  - PERF-07: check-in takes the ticket number LAST (one statement right before COMMIT); numbers stay gapless and
  *    unique under parallel check-ins with failures mixed in.
  */
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { API_ERROR_MESSAGES, SERVICE_UNAVAILABLE_RETRY_AFTER_SECONDS, type TicketDetail } from '@repairos/contracts';
+import { API_ERROR_MESSAGES, CSV_TRUNCATION_MARKER, SERVICE_UNAVAILABLE_RETRY_AFTER_SECONDS, type TicketDetail } from '@repairos/contracts';
 import { Prisma, PrismaClient, provisionalTicketNumber, tenantDb } from '@repairos/db';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { dbOverloadKind, isDbOverloaded, toApiError } from '../src/common/api-error.filter';
@@ -214,7 +215,7 @@ describe('PERF-09 a CSV export always leaves an audit row', () => {
     expect(started.at(-1)!.createdAt.getTime()).toBeLessThanOrEqual(done.at(-1)!.createdAt.getTime());
   });
 
-  it('if the completion write fails after the file streamed, the started row remains (and the file is complete)', async () => {
+  it('Sprint 9: if the completion write fails, the file does not end with "Total" but with the truncation marker; the started row remains', async () => {
     const svc = app.get(ReportsService);
     const spy = vi
       .spyOn(svc as unknown as { writeCompleted: () => Promise<void> }, 'writeCompleted')
@@ -224,7 +225,9 @@ describe('PERF-09 a CSV export always leaves an audit row', () => {
       const before = { s: (await auditOf(adminDb, A.owner.shopId, 'report.export_started')).length, e: (await auditOf(adminDb, A.owner.shopId, 'report.exported')).length };
       const res = await A.owner.agent.get(`/api/reports/sales/export.csv?${RANGE}`).buffer(true).expect(200);
       expect(spy).toHaveBeenCalledTimes(1);
-      expect((res.text as string).split('\r\n').at(-2)!.startsWith('Total,')).toBe(true);
+      const lines = (res.text as string).split('\r\n');
+      expect(lines.at(-2)).toBe(CSV_TRUNCATION_MARKER);
+      expect(lines.some((l) => l.startsWith('Total,'))).toBe(false);
       expect((await auditOf(adminDb, A.owner.shopId, 'report.export_started')).length).toBe(before.s + 1);
       expect((await auditOf(adminDb, A.owner.shopId, 'report.exported')).length).toBe(before.e);
       expect(errors.mock.calls.some(([m]) => String(m).startsWith('ALERT report-export-audit-failed key=sales'))).toBe(true);
@@ -248,6 +251,47 @@ describe('PERF-09 a CSV export always leaves an audit row', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('Sprint 9: the audit INSERT itself failing under overload sends no CSV byte, only the 503 body; nothing is audited', async () => {
+    // The real INSERT of report.export_started fails inside its transaction (a trigger for this shop only raises the
+    // statement-timeout error an overloaded database gives), instead of mocking the service method.
+    const shopId = A.owner.shopId;
+    await adminDb.$executeRawUnsafe(`
+      CREATE OR REPLACE FUNCTION s9_test_fail_export_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW."shopId" = '${shopId}' AND NEW."action" = 'report.export_started' THEN
+          RAISE EXCEPTION 'canceling statement due to statement timeout' USING ERRCODE = '57014';
+        END IF;
+        RETURN NEW;
+      END $$`);
+    await adminDb.$executeRawUnsafe(`CREATE TRIGGER s9_test_fail_export_audit BEFORE INSERT ON "audit_logs" FOR EACH ROW EXECUTE FUNCTION s9_test_fail_export_audit()`);
+    const started = (await auditOf(adminDb, shopId, 'report.export_started')).length;
+    const done = (await auditOf(adminDb, shopId, 'report.exported')).length;
+    const warns = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    let res;
+    let warned: string[];
+    try {
+      res = await A.owner.agent.get(`/api/reports/sales/export.csv?${RANGE}`).buffer(true);
+    } finally {
+      warned = warns.mock.calls.map(([m]) => String(m));
+      warns.mockRestore();
+      await adminDb.$executeRawUnsafe('DROP TRIGGER IF EXISTS s9_test_fail_export_audit ON "audit_logs"');
+      await adminDb.$executeRawUnsafe('DROP FUNCTION IF EXISTS s9_test_fail_export_audit()');
+    }
+    expect(res.status).toBe(503);
+    expect(res.headers['content-type']).toMatch(/json/);
+    expect(res.headers['content-disposition']).toBeUndefined();
+    expect(res.headers['retry-after']).toBe(String(SERVICE_UNAVAILABLE_RETRY_AFTER_SECONDS));
+    expect(res.body).toMatchObject({ statusCode: 503, code: 'SERVICE_UNAVAILABLE', message: BUSY });
+    expect(res.text).not.toMatch(/Total|\r\n/);
+    expect(warned.some((m) => m.startsWith('ALERT db-overloaded kind=statement-timeout')), warned.join('\n')).toBe(true);
+    expect((await auditOf(adminDb, shopId, 'report.export_started')).length).toBe(started);
+    expect((await auditOf(adminDb, shopId, 'report.exported')).length).toBe(done);
+    // Afterwards the same export works and is audited (the failed attempt was not counted or left behind).
+    await A.owner.agent.get(`/api/reports/sales/export.csv?${RANGE}`).buffer(true).expect(200);
+    expect((await auditOf(adminDb, shopId, 'report.export_started')).length).toBe(started + 1);
+    expect((await auditOf(adminDb, shopId, 'report.exported')).length).toBe(done + 1);
   });
 });
 

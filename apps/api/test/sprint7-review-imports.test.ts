@@ -387,10 +387,8 @@ describe('S5: stuck imports have a way out', () => {
     // Without a context it lists ids only, from every shop.
     const listed = await appDb.$queryRaw<{ id: string; shopId: string; status: string; undoStarted: boolean }[]>`SELECT * FROM app_stale_import_batches(NULL, 10, 15, 500)`;
     expect(listed.find((x) => x.id === id)).toEqual({ id, shopId: a.shopId, status: 'QUEUED', undoStarted: false });
-    // Sprint 8 review: the Sprint 7 3-argument form (kept one release for a rolling deploy) = p_now NULL, same guard.
-    const legacy = await appDb.$queryRaw<{ id: string; shopId: string; status: string; undoStarted: boolean }[]>`SELECT * FROM app_stale_import_batches(10, 15, 500)`;
-    expect(legacy.find((x) => x.id === id)).toEqual({ id, shopId: a.shopId, status: 'QUEUED', undoStarted: false });
-    await expect(zDb.tx((tx) => tx.$queryRaw`SELECT * FROM app_stale_import_batches(10, 15, 100)`)).rejects.toThrow(/not a tenant transaction/);
+    // Sprint 9: the Sprint 7 3-argument wrapper (kept one release for the Sprint 8 rolling deploy) is gone.
+    await expect(appDb.$queryRaw`SELECT * FROM app_stale_import_batches(10, 15, 500)`).rejects.toThrow(/does not exist/);
     await a.agent.post(`/api/imports/${id}/cancel`).expect(202);
   });
 
