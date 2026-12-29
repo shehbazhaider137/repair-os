@@ -36,8 +36,8 @@ if (!['localhost', '127.0.0.1', 'lt-lb', 'host.docker.internal'].includes(host) 
   console.error(`[seed] refusing to seed ${API}: load tests run against the local Docker stack only (story G12).`);
   process.exit(2);
 }
-if (!/^\/repairos_(loadtest|s7lt|lt\d+)\w*$/.test(new URL(DB).pathname)) {
-  console.error('[seed] refusing: LOADTEST_DATABASE_URL must point at a load-test database (repairos_loadtest*, repairos_s7lt*, repairos_lt<n>*).');
+if (!/^\/repairos_(loadtest|s7lt|lt\d+|s9b)\w*$/.test(new URL(DB).pathname)) {
+  console.error('[seed] refusing: LOADTEST_DATABASE_URL must point at a load-test database (repairos_loadtest*, repairos_s7lt*, repairos_lt<n>*, repairos_s9b*).');
   process.exit(2);
 }
 

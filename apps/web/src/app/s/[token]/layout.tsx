@@ -3,7 +3,8 @@ import { headers } from 'next/headers';
 import type { ReactNode } from 'react';
 import { loadPublicOnServer } from '@/lib/public-load';
 import { PUBLIC_SEARCH_HEADER } from '@/lib/public-ssr';
-import { RootDocument, rootMetadata, rootViewport } from '../../root-document';
+import { PublicDocument } from '../../public-document';
+import { rootMetadata, rootViewport } from '../../root-meta';
 
 export const metadata = rootMetadata;
 export const viewport = rootViewport;
@@ -20,5 +21,5 @@ export default async function PublicStatusLayout({ children, params }: { childre
     const load = await loadPublicOnServer(token, (await headers()).get(PUBLIC_SEARCH_HEADER) ?? '');
     if (load.kind === 'ok') lang = load.page.shop.locale;
   }
-  return <RootDocument lang={lang}>{children}</RootDocument>;
+  return <PublicDocument lang={lang}>{children}</PublicDocument>;
 }

@@ -44,6 +44,16 @@ export function storageImgSources(env: Record<string, string | undefined> = proc
   return [...out];
 }
 
+/**
+ * `storageImgSources` for the public pages, worked out once per process (Sprint 9: it parses several URLs, and the
+ * public page runs it on every request). Keyed by the env object, so tests that pass their own env get their own.
+ */
+let publicImg: { env: Env; sources: string[] } | null = null;
+function publicImgSources(env: Env): string[] {
+  if (publicImg?.env !== env) publicImg = { env, sources: storageImgSources(env) };
+  return publicImg.sources;
+}
+
 export function publicCsp(nonce: string, opts: { dev?: boolean; imgSources?: string[] } = {}): string {
   const img = ["'self'", 'data:', ...(opts.imgSources ?? storageImgSources())].join(' ');
   return [
@@ -219,14 +229,14 @@ export function sitePagePath(pathname: string): string {
 export function pageSecurity(pathname: string, env: Env = process.env, random: () => number = Math.random): PageSecurity {
   const kind = pageKind(pathname);
   const dev = env.NODE_ENV === 'development';
-  const mode = cspMode(env);
-  const header = kind === 'public' || mode === 'enforce' ? 'Content-Security-Policy' : 'Content-Security-Policy-Report-Only';
-  const sentry = sentryBrowserTargets(env);
-  const reportUri = sentry.reportUri && random() < reportSampleRate(env) ? sentry.reportUri : null;
   if (kind === 'public') {
     const nonce = newNonce();
-    return { kind, header, policy: publicCsp(nonce, { dev }), nonce };
+    return { kind, header: 'Content-Security-Policy', policy: publicCsp(nonce, { dev, imgSources: publicImgSources(env) }), nonce };
   }
+  const mode = cspMode(env);
+  const header = mode === 'enforce' ? 'Content-Security-Policy' : 'Content-Security-Policy-Report-Only';
+  const sentry = sentryBrowserTargets(env);
+  const reportUri = sentry.reportUri && random() < reportSampleRate(env) ? sentry.reportUri : null;
   if (kind === 'static') {
     const page = sitePagePath(pathname);
     return { kind, header, policy: staticCsp({ dev, reportUri, videos: page === '/help' || page.startsWith('/help/') }), nonce: null };

@@ -1,5 +1,123 @@
 # Load test results
 
+## Sprint 9: public status page (frontend, web SSR CPU, local processes, 2026-12-29)
+
+**Verdict: the web's own CPU per public page is down about 20 to 25 %, and one `next start` process now serves about
+200 pages a second on one core with a web-side p95 of 62 to 66 ms (before: about 165 a second, p95 72 to 77 ms). At 90
+pages a second the web-side p95 is 9 to 10 ms (before: 18 to 20 ms, with p99 spikes to 180 to 235 ms).** Most of what is
+left, about 5 ms of the roughly 6 ms a page costs, is Next.js's own per-request work (proxy/middleware adapter, routing,
+the RSC render plus the HTML render, streaming). This app can't remove that without dropping the App Router renderer.
+**This is one 4-vCPU machine shared with another agent's tests, not the Public burst.** The burst was not rerun. When
+the API ran on the same box, it (about 15 ms CPU a page) was the limit: at c=10 it used 1.6 to 1.8 cores against the
+web's 0.9.
+
+### Setup
+
+| | |
+|---|---|
+| Code | `integration/sprint9` (08ae7e5) = **before**; this change = **after**. Production builds: `next build` (into `.next-loadtest`, `API_URL` baked as for the stack) and `next start`, `NODE_ENV=production`. Never dev mode |
+| API | `node apps/api/dist/main.js`, `NODE_ENV=production`, the values in `config/api.env` (port, DB, Redis and `RATE_LIMIT_PREFIX` changed to private ones), one process with pool 10 |
+| Data | `loadtest/seed.mjs --shops 20 --large 2 --large-customers 2000 --large-tickets 3000`: 400 status tokens. Each page shows status and due date with no quote, notes or photos, like most burst tokens. The allowlist now also accepts `repairos_s9b*` |
+| Load | A small Node closed/open-loop generator, localhost only. Every request uses a random seeded token and a new client IP in `X-Forwarded-For`, so per-IP limits act per customer as in k6. Rate-limit keys were flushed between runs (per-token limit 30/min). Responses were checked for 200 and the page heading. Runs: c=1 for 10 s, c=10 for 12 s, a fixed 60 or 90 req/s for 12 s, after a 6 s warm-up. Before and after interleaved, 2 rounds. `Accept-Encoding: identity` unless marked gzip (k6 and browsers send gzip) |
+| CPU | utime + stime of the `next-server` process (and of the API) from `/proc` across the run, divided by the requests |
+| Web only | To measure the web alone, as on Vercel where it has its own CPU, the loader's `API_URL` pointed at a stub on localhost. The stub returns one recorded real API answer for any token, so the API's CPU and latency drop out |
+
+### Results: web only (stub API); two rounds, ranges
+
+| Load | | req/s | p50 ms | p95 ms | p99 ms | web CPU ms / page |
+|---|---|---|---|---|---|---|
+| c=1 | before | 121 to 131 | 7.1 to 7.5 | 10.4 to 11.6 | 11.8 to 14.8 | 8.2 to 9.2 |
+| | **after** | 149 to 157 | 5.7 to 6.1 | 9.6 to 9.7 | 10.9 to 11.6 | **7.0 to 7.2** |
+| c=10 (saturates the web: one JS thread) | before | 163 to 171 | 56 to 58 | 72 to 77 | 109 to 145 | 7.1 to 7.7 |
+| | **after** | **197 to 209** | 46 to 48 | 62 to 66 | 78 | **5.9 to 6.0** |
+| c=10, gzip | before | 153 to 155 | 62 to 63 | 78 to 88 | 97 to 196 | 8.1 to 8.4 |
+| | **after** | 175 to 187 | 52 | 68 to 69 | 93 to 109 | **6.7 to 7.1** |
+| 60 req/s | before | 60 | 8.0 to 8.3 | 12.2 to 12.9 | 14.1 to 14.7 | 8.5 to 8.9 |
+| | **after** | 60 | 6.4 to 6.6 | 10.1 to 10.6 | 11.7 to 12.6 | **6.8 to 7.5** |
+| 90 req/s | before | 90 | 7.2 to 7.3 | 18.3 to 19.9 | 179 to 236 | 8.3 to 8.7 |
+| | **after** | 90 | 5.6 to 5.7 | **9.2 to 9.6** | 10.9 to 12.2 | **6.1 to 6.5** |
+
+### Results: web + real API on the same box (seeded `repairos_s9b`); two rounds, ranges
+
+| Load | | req/s | p50 ms | p95 ms | web CPU ms / page | API CPU ms / page |
+|---|---|---|---|---|---|---|
+| c=1 | before | 21 to 25 | 39 to 46 | 44 to 56 | 14.7 to 18.2 | 21.5 to 24.9 |
+| | **after** | 25 to 27 | 37 to 39 | 43 to 44 | **11.5 to 12.5** | 21.8 to 22.6 |
+| c=10 | before | 98 to 104 | 94 to 99 | 126 to 136 | 10.0 to 10.4 | 15.2 to 16.0 |
+| | **after** | 110 to 113 | 86 to 89 | 114 to 122 | **8.2 to 8.3** | 15.4 to 15.5 |
+| c=10, gzip | before | 92 to 99 | 98 to 106 | 133 to 145 | 10.8 to 11.6 | 15.4 to 16.0 |
+| | **after** | 103 to 119 | 82 to 94 | 109 to 126 | **8.1 to 9.2** | 14.3 to 15.7 |
+| 60 req/s | before | 60 | 41 to 44 | 48 to 163 | 10.0 to 11.9 | 18.4 to 19.4 |
+| | **after** | 60 | 32 to 40 | 44 to 46 | **7.9 to 8.6** | 18.3 to 19.3 |
+
+CPU per page is higher at low rates than at saturation: an idle event loop does fixed work per wake-up, and a busy one
+shares it across requests. Compare rows at the same load only. The box was not always quiet (load average 1 to 4 during
+these runs; earlier runs at 8 to 14 were thrown away), so one-off p99 values are noisy.
+
+### What the profile showed (before; `node --cpu-prof` and inspector sampling of a warm `next start`, source-mapped)
+
+Self plus inclusive time of a saturated web process (c=10). Shares are of busy samples:
+
+- **React's HTML render (Fizz) about 25 %**, of which Astryx and StyleX about 8 %. **The RSC (Flight) render about
+  10 %, and decoding it for the HTML render about 6 %.** Next's app-render, streaming, route module, tracer,
+  base-server and router: about 25 to 30 %. Node streams/http/async_hooks: the rest.
+- **The page's own code:** `fmtDate` at **4 %** self, because `new Intl.DateTimeFormat` ran for every date on every
+  render. The server-side `fetch` (Next's patched fetch over undici, whose HTTP parser is WebAssembly) at about 4.5 %.
+  Zod 1 %. `proxy.ts` plus CSP 2 to 3 %.
+- **gzip** (Next's `compression` in `next start`): **about 25 % of web CPU** with `Accept-Encoding: gzip` (12.3 against
+  9.0 ms a page in the same run). Vercel doesn't run this: its edge compresses.
+- Experiments on the same build: a trivial page under the same root layout with no API call cost **5.0 ms**; adding the
+  API call cost **8.5**; the full page cost **10.0** (c=10, no gzip, shared box). So about half of the page was the
+  framework floor, about a third the data load (fetch, plus the render waiting on it), and the rest the view.
+- Client graph: the page's client component needed **34 JS chunks** (48 `<script>` tags, 2.2 MB raw / 710 KB gzip).
+  It pulled in the staff app's `Providers` (React Query client, Next link adapter, service-busy notice), the staff
+  quote table (through `QuoteParts`), the app's query hooks (through `sprint3-queries` for `apiPath`) and the photo
+  editor. Every chunk reference is serialised into every render's RSC payload and HTML.
+- Not significant: CSP nonce generation (under 0.5 %), i18n (none on this page), sequential calls (the layout and the
+  page already shared one API call through React `cache()`). `force-dynamic` is needed: the page is per token and
+  per request.
+
+### What changed (apps/web only; no API change)
+
+1. **No app shell on the status page.** `s/[token]/layout.tsx` uses the new `public-document.tsx`: the same CSS and the
+   Astryx theme (`PublicTheme`), but none of the staff app's providers (the page uses none of them). Metadata moved to
+   `root-meta.ts`, so the public layout doesn't import the app document.
+2. **One API call over `node:http`.** `lib/server-get.ts` replaces fetch with a keep-alive `http`/`https` agent: same
+   3 s cap, 1 MB body cap, and the same headers (`ssrApiHeaders`: client IP plus secret, nothing copied from the
+   browser). Nothing is cached. A failure still means "load in the browser" (H1).
+3. **Cached date formatters** (`publicDateFormatter` in `lib/public-status.ts`), keyed by locale, time zone and
+   options. Money formatters were already cached.
+4. **Lighter client graph:** `TotalsBlock` and `apiPath` moved to their own files (`QuoteParts` and `sprint3-queries`
+   re-export them). The approve/decline fields load on tap (`next/dynamic`, `ssr: false`; they are never in the server
+   render, and they are preloaded once a pending quote is on screen). The photo grid is `next/dynamic` and still
+   server-rendered when there are photos. **The page needs 20 chunks instead of 34** (28 script tags, 1.6 MB raw /
+   490 KB gzip; HTML 32.6 → 26.7 KB).
+5. **Proxy:** `/s/*` no longer parses cookies (only site paths need the session cookie). The public CSP skips the Sentry
+   and report-sampling work it never used and computes its storage `img-src` list once per process. Same policy and a
+   fresh nonce per request; the e2e CSP tests pass under the enforced policy.
+
+**Why it is safe:** every render still asks the API, so a revoked or expired link is a dead end on the next load
+(tested: `e2e/tests/sprint9-public.spec.ts` flips one token from a page to a 404 between two loads). No data is shared
+between tokens: the only process-level state is formatter objects and the HTTP agent. The page, its no-JavaScript
+forms, `<html lang>` and the CSP are unchanged (all existing public e2e tests pass).
+
+**A short-lived per-token cache was considered and not added.** In the web it would save only the API call (about a
+third of the web's per-page cost here; a few ms). It would also let a revoked link keep working for the TTL and skip
+`viewCount`. A page cache is not possible either: the HTML carries a per-request CSP nonce. The API side is where a cache
+could pay (Sprint 8's step 2), and it needs a revocation-aware key.
+
+### Not done, for the tech lead
+
+- **gzip for self-hosting.** On `next start`, gzip costs about 1 to 3 ms a page, about 25 % of the page. On Vercel it is
+  already off the function. For the Docker or VM stack, compress at nginx and set `compress: false`. That is a
+  deployment decision, so it is not in this change.
+- **Client bundle:** the biggest remaining chunk (about 490 KB raw) is `@repairos/contracts` with Zod and libphonenumber,
+  loaded whole because the package has one entry point. A subpath export (or `sideEffects: false`) for the
+  public-status schemas would make it much smaller on phones. That is in `packages/contracts`, outside frontend's
+  folders.
+- **Rerun the Public burst** with the web on its own CPU, as Vercel runs it (or with 2 or more `next start` processes
+  behind the proxy). At about 6 ms a page, one core serves about 160 to 200 pages a second, against the burst's 100.
+
 ## Sprint 8 rerun: 2026-12-29 (backend, local processes)
 
 **Verdict: Baseline PASS with every budget met. Checkout p95 is 99 ms (budget 400 ms; Sprint 7: 424 ms), and the

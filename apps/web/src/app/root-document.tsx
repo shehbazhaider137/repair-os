@@ -1,29 +1,15 @@
-import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import './globals.css';
 import { Providers } from './providers';
+import { htmlLang, rootMetadata, rootViewport } from './root-meta';
 
 /*
- * The <html> document shared by the app's root layouts: the staff app ((main)/layout.tsx) and the public
- * pages (s/[token], u/[token]), which are separate root layouts so the status page can set
- * <html lang> from the shop's locale.
+ * The <html> document of the staff app ((main)/layout.tsx), the unsubscribe page (u/[token]) and the 404. The
+ * public status page (s/[token]) is a separate root layout, so it can set <html lang> from the shop's locale, and
+ * uses the lighter public-document.tsx (theme only, no app providers).
  */
 
-export const rootMetadata: Metadata = {
-  title: { default: 'RepairOS', template: '%s · RepairOS' },
-  description: 'Repair shop management: tickets, customers, inventory and POS.',
-};
-
-export const rootViewport: Viewport = {
-  width: 'device-width',
-  initialScale: 1,
-  viewportFit: 'cover',
-};
-
-/** A BCP 47 tag ("en-GB") for <html lang>; anything unexpected falls back to "en". */
-export function htmlLang(locale: string | null | undefined): string {
-  return locale && /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(locale) ? locale : 'en';
-}
+export { htmlLang, rootMetadata, rootViewport };
 
 export function RootDocument({ lang, children }: { lang: string; children: ReactNode }) {
   return (
